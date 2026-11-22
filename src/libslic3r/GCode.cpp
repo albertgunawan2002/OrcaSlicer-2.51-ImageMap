@@ -8914,8 +8914,13 @@ static bool point_inside_layer_slices_for_gcode(const Layer &layer, const Point 
 // internal boundary between two colour regions has no surface there: past it is the neighbouring region, whose
 // texture colour belongs to that region, so the centreline itself is sampled. Sampling across such a boundary made
 // narrow texture strips (trim between painted areas) take the neighbour's colour layer by layer and print as beads.
-static Point texture_sample_point_on_surface_for_gcode(const Layer *layer, const Point &centreline_point, double outward_x, double outward_y, float distance_mm)
+// When internal_boundary is given, it is set to whether the wall runs along such an internal boundary. Nothing
+// there shows on the print, so the caller prints it at a constant width instead of modulating it.
+static Point texture_sample_point_on_surface_for_gcode(const Layer *layer, const Point &centreline_point, double outward_x, double outward_y, float distance_mm,
+                                                       bool *internal_boundary = nullptr)
 {
+    if (internal_boundary != nullptr)
+        *internal_boundary = false;
     const double len = std::hypot(outward_x, outward_y);
     if (!std::isfinite(len) || len <= 1e-9 || !std::isfinite(distance_mm) || distance_mm <= 0.f)
         return centreline_point;
@@ -8926,8 +8931,11 @@ static Point texture_sample_point_on_surface_for_gcode(const Layer *layer, const
         const double probe = 2. * d + scale_(0.15) / len;
         const Point beyond(coord_t(std::llround(double(centreline_point.x()) + outward_x * probe)),
                            coord_t(std::llround(double(centreline_point.y()) + outward_y * probe)));
-        if (point_inside_layer_slices_for_gcode(*layer, beyond))
+        if (point_inside_layer_slices_for_gcode(*layer, beyond)) {
+            if (internal_boundary != nullptr)
+                *internal_boundary = true;
             return centreline_point;
+        }
     }
     return Point(coord_t(std::llround(double(centreline_point.x()) + outward_x * d)),
                  coord_t(std::llround(double(centreline_point.y()) + outward_y * d)));
@@ -12899,11 +12907,13 @@ std::optional<PreferredSeamPoint> GCode::texture_mapping_seam_hiding_hint(const 
 
         float inset_strength = 0.f;
         float td_width_factor = state.active_component_td_width_factor;
+        bool  internal_boundary = false;
         if (vertex_color_match_mode) {
             if (state.weight_field == nullptr || state.weight_field->empty())
                 return std::nullopt;
             // Sample the texture on the model surface, not on the centreline half a line width inside it.
-            const Point surface_point = texture_sample_point_on_surface_for_gcode(m_layer, center_point, outward_x, outward_y, 0.5f * flow_reference_width_mm);
+            const Point surface_point = texture_sample_point_on_surface_for_gcode(m_layer, center_point, outward_x, outward_y, 0.5f * flow_reference_width_mm,
+                                                                                  &internal_boundary);
             const float sample_x_mm = unscale<float>(surface_point.x());
             const float sample_y_mm = unscale<float>(surface_point.y());
             const float desired_strength =
@@ -12995,7 +13005,7 @@ std::optional<PreferredSeamPoint> GCode::texture_mapping_seam_hiding_hint(const 
                                                                 nonlinear_offset_adjustment,
                                                                 layer_height_mm,
                                                                 stair_step_mm);
-        const float width_delta_mm = std::clamp(variable_width_delta_mm, 0.f, max_width_delta_limit_mm);
+        const float width_delta_mm = internal_boundary ? 0.f : std::clamp(variable_width_delta_mm, 0.f, max_width_delta_limit_mm);
         if (!std::isfinite(width_delta_mm))
             return std::nullopt;
 
@@ -15623,9 +15633,11 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
                                     // texture is sampled on the surface. With a wide max width the centreline ended
                                     // up out of reach of every surface sample and the whole layer fell back to one
                                     // averaged colour, so sample at the surface point instead.
+                                    bool internal_boundary = false;
                                     const Point texture_sample_point = texture_sample_point_on_surface_for_gcode(
-                                        m_layer, mid_point, outward_x, outward_y, 0.5f * flow_reference_width_mm);
-                                    const float width_delta_mm = std::clamp(
+                                        m_layer, mid_point, outward_x, outward_y, 0.5f * flow_reference_width_mm, &internal_boundary);
+                                    // A wall between two colour regions inside the model is hidden: full width, no modulation.
+                                    const float width_delta_mm = internal_boundary ? 0.f : std::clamp(
                                         texture_mapping_offset_surface_inset_mm(outer_wall_gradient_dynamic_ctx.offset_context,
                                                                                texture_sample_point,
                                                                                -outward_x,
@@ -15773,9 +15785,11 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
             2.f * outer_wall_gradient_dynamic_ctx.inset_strength_reference_mm);
         if (!std::isfinite(max_width_delta_limit_mm) || max_width_delta_limit_mm <= EPSILON)
             return OuterWallGradientSegmentMod{};
+        bool internal_boundary = false;
         const Point texture_sample_point = texture_sample_point_on_surface_for_gcode(
-            surface_layer, mid_point, outward_x, outward_y, 0.5f * outer_wall_gradient_dynamic_ctx.flow_reference_width_mm);
-        const float width_delta_mm = std::clamp(
+            surface_layer, mid_point, outward_x, outward_y, 0.5f * outer_wall_gradient_dynamic_ctx.flow_reference_width_mm, &internal_boundary);
+        // A wall between two colour regions inside the model is hidden: full width, no modulation.
+        const float width_delta_mm = internal_boundary ? 0.f : std::clamp(
             texture_mapping_offset_surface_inset_mm(outer_wall_gradient_dynamic_ctx.offset_context,
                                                    texture_sample_point,
                                                    -outward_x,
