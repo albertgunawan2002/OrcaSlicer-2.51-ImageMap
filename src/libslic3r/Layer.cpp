@@ -13,6 +13,7 @@
 #include "ShortestPath.hpp"
 #include "SVG.hpp"
 #include "BoundingBox.hpp"
+#include "AABBTreeLines.hpp"
 #include "Surface.hpp"
 #include "SurfaceCollection.hpp"
 #include "libslic3r.h"
@@ -435,35 +436,51 @@ static std::vector<ExPolygons> thin_painted_shell_islands(const Layer &layer, fl
 // The outer wall loop of a shell strip runs along the surface and comes back along the strip's inner edge. That
 // returning side is a backing wall nobody sees: make it a plain perimeter, so that no texture modulation or outer wall
 // treatment is applied to it.
+// Point-in-region test over an AABB tree of the region's edges: a plain ExPolygon::contains() walks every vertex, and
+// it ran for every point of every outer wall, which made slicing detailed models crawl.
+struct ShellRegionQuery
+{
+    ExPolygons                          expolys;
+    BoundingBox                         bbox;
+    AABBTreeLines::LinesDistancer<Line> tree;
+
+    explicit ShellRegionQuery(ExPolygons polys) : expolys(std::move(polys)), bbox(get_extents(expolys)), tree(to_lines(expolys)) {}
+    bool contains(const Point &p) const
+    {
+        if (expolys.empty() || !bbox.contains(p))
+            return false;
+        const int outside = tree.outside(p);
+        if (outside != 0)
+            return outside < 0;
+        return std::any_of(expolys.begin(), expolys.end(), [&p](const ExPolygon &e) { return e.contains(p); });
+    }
+};
+
 // The layer outline eroded by half a wall of the given width plus a margin: a point of an outer wall of that width
 // inside it is not running along the surface. Cached per width, rounded to 0.05 mm.
-using ShellInteriorCache = std::map<int, ExPolygons>;
-static const ExPolygons &shell_wall_interior(const ExPolygons &lslices, float width_mm, ShellInteriorCache &cache)
+using ShellInteriorCache = std::map<int, ShellRegionQuery>;
+static const ShellRegionQuery &shell_wall_interior(const ExPolygons &lslices, float width_mm, ShellInteriorCache &cache)
 {
     const int key = int(std::lround(width_mm * 20.f));
     auto it = cache.find(key);
     if (it == cache.end())
-        it = cache.emplace(key, offset_ex(lslices, -float(scale_(0.5 * double(key) / 20. + 0.15)))).first;
+        it = cache.emplace(key, ShellRegionQuery(offset_ex(lslices, -float(scale_(0.5 * double(key) / 20. + 0.15))))).first;
     return it->second;
 }
 
-static void demote_shell_backing_walls(ExtrusionEntityCollection &collection, const ExPolygons &shells, const ExPolygons &lslices,
+static void demote_shell_backing_walls(ExtrusionEntityCollection &collection, const ShellRegionQuery &shells, const ExPolygons &lslices,
                                        ShellInteriorCache &interior_cache)
 {
-    const BoundingBox shells_bbox = get_extents(shells);
-    const auto inside = [](const ExPolygons &expolys, const Point &p) {
-        return std::any_of(expolys.begin(), expolys.end(), [&p](const ExPolygon &e) { return e.contains(p); });
-    };
     auto split = [&](const ExtrusionPath &path, ExtrusionPaths &out) {
         const Points3 &pts = path.polyline.points;
         if (!is_external_perimeter(path.role()) || pts.size() < 2) {
             out.emplace_back(path);
             return false;
         }
-        const ExPolygons &interior = shell_wall_interior(lslices, path.width, interior_cache);
+        const ShellRegionQuery &interior = shell_wall_interior(lslices, path.width, interior_cache);
         auto is_backing = [&](const Point3 &p3) {
             const Point p(p3.x(), p3.y());
-            return shells_bbox.contains(p) && inside(shells, p) && inside(interior, p);
+            return shells.contains(p) && interior.contains(p);
         };
         bool   changed = false;
         size_t start   = 0;
@@ -699,9 +716,10 @@ void Layer::make_perimeters()
             append(shells, islands);
         // An outer wall running along the surface lies within half its width of it; the side of a strip's wall loop
         // that returns along the strip's inner edge lies further in.
-        ShellInteriorCache interior_cache;
+        const ShellRegionQuery shells_query(std::move(shells));
+        ShellInteriorCache     interior_cache;
         for (LayerRegion *layerm : m_regions)
-            demote_shell_backing_walls(layerm->perimeters, shells, lslices, interior_cache);
+            demote_shell_backing_walls(layerm->perimeters, shells_query, lslices, interior_cache);
     }
     BOOST_LOG_TRIVIAL(trace) << "Generating perimeters for layer " << this->id() << " - Done";
 }

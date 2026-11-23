@@ -8904,6 +8904,32 @@ static void resolve_segment_shift_outward_normal_for_gcode(const Layer *layer,
 
 static bool point_inside_layer_slices_for_gcode(const Layer &layer, const Point &p)
 {
+    // Called for every outer wall segment of a texture-mapped wall. ExPolygon::contains() walks every vertex of the
+    // island, which made G-code export of detailed models slow, so query an AABB tree of the layer's edges instead.
+    // Layers are exported one after another; keep the tree of the last one.
+    struct Cache
+    {
+        const Layer                        *layer { nullptr };
+        double                              print_z { 0. };
+        size_t                              num_points { 0 };
+        BoundingBox                         bbox;
+        AABBTreeLines::LinesDistancer<Line> tree;
+    };
+    static thread_local Cache cache;
+    size_t num_points = 0;
+    for (const ExPolygon &expoly : layer.lslices)
+        num_points += expoly.contour.size() + expoly.holes.size();
+    if (cache.layer != &layer || cache.print_z != layer.print_z || cache.num_points != num_points) {
+        cache.layer      = &layer;
+        cache.print_z    = layer.print_z;
+        cache.num_points = num_points;
+        cache.bbox       = get_extents(layer.lslices);
+        cache.tree       = AABBTreeLines::LinesDistancer<Line>(to_lines(layer.lslices));
+    }
+    if (layer.lslices.empty() || !cache.bbox.contains(p))
+        return false;
+    if (const int outside = cache.tree.outside(p); outside != 0)
+        return outside < 0;
     for (size_t idx = 0; idx < layer.lslices.size(); ++idx)
         if ((idx >= layer.lslices_bboxes.size() || layer.lslices_bboxes[idx].contains(p)) && layer.lslices[idx].contains(p))
             return true;
