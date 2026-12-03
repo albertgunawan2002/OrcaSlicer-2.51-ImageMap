@@ -8676,10 +8676,46 @@ static double flow_scale_for_target_width_for_gcode(float base_width_mm, float t
     return std::clamp(double(target_area / base_area), 0.01, 10.0);
 }
 
+// How much of the layer below supports the model surface point p, 0..1. 1 when p lies inside the layer below's outline,
+// fading to 0 once it hangs tolerance_mm past it (an overhang: there is nothing underneath to fuse with).
+// Keeps its own AABB tree of the last lower layer so it does not evict the cache used by point_inside_layer_slices_for_gcode.
+static float lower_layer_support_weight_for_gcode(const Layer &lower_layer, const Point &p, float tolerance_mm)
+{
+    struct Cache
+    {
+        const Layer                        *layer { nullptr };
+        double                              print_z { 0. };
+        size_t                              num_points { 0 };
+        AABBTreeLines::LinesDistancer<Line> tree;
+    };
+    static thread_local Cache cache;
+    if (lower_layer.lslices.empty())
+        return 0.f;
+    size_t num_points = 0;
+    for (const ExPolygon &expoly : lower_layer.lslices)
+        num_points += expoly.contour.size() + expoly.holes.size();
+    if (cache.layer != &lower_layer || cache.print_z != lower_layer.print_z || cache.num_points != num_points) {
+        cache.layer      = &lower_layer;
+        cache.print_z    = lower_layer.print_z;
+        cache.num_points = num_points;
+        cache.tree       = AABBTreeLines::LinesDistancer<Line>(to_lines(lower_layer.lslices));
+    }
+    // Signed distance in scaled units: negative inside the outline, positive outside.
+    const double signed_distance_mm = unscale<double>(cache.tree.distance_from_lines<true>(p));
+    if (!std::isfinite(signed_distance_mm))
+        return 0.f;
+    if (signed_distance_mm <= 0.0)
+        return 1.f;
+    if (tolerance_mm <= 0.f)
+        return 0.f;
+    return std::clamp(1.f - float(signed_distance_mm) / tolerance_mm, 0.f, 1.f);
+}
+
 // Extra flow factor (>= 1) for a texture wall segment whose outer edge sticks out past the layer below.
 // width_delta_mm is how far this layer's edge is pulled in from the surface; the layer below is evaluated at the same
 // surface point. 100% strength adds just enough plastic to fill the step (protrusion / line width), capped by max_boost_pct.
 static double protrusion_flow_boost_for_gcode(const TextureMappingOffsetContext &lower_context,
+                                              const Layer                       *lower_layer,
                                               const Point                       &sample_point,
                                               double                             outward_x,
                                               double                             outward_y,
@@ -8704,7 +8740,10 @@ static double protrusion_flow_boost_for_gcode(const TextureMappingOffsetContext 
     const float protrusion_mm = std::max(0.f, lower_delta_mm - width_delta_mm);
     if (protrusion_mm <= 0.f)
         return 1.0;
-    const float boost = std::min(max_boost_pct / 100.f, (strength_pct / 100.f) * protrusion_mm / base_outer_width_mm);
+    float boost = std::min(max_boost_pct / 100.f, (strength_pct / 100.f) * protrusion_mm / base_outer_width_mm);
+    // No boost where the wall hangs past the layer below: extra plastic would only droop into the air.
+    if (lower_layer != nullptr)
+        boost *= lower_layer_support_weight_for_gcode(*lower_layer, sample_point, 0.5f * base_outer_width_mm);
     return 1.0 + double(std::max(0.f, boost));
 }
 
@@ -15370,6 +15409,7 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
         bool                      join_extrusion_path_at_corners { false };
         TextureMappingOffsetContext offset_context;
         bool                      lower_valid { false };
+        const Layer              *lower_layer { nullptr };
         TextureMappingOffsetContext lower_offset_context;
         float                     flow_boost_strength_pct { 0.f };
         float                     flow_boost_max_pct { 0.f };
@@ -15657,6 +15697,7 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
                                 outer_wall_gradient_dynamic_ctx.offset_context = std::move(*offset_context);
                                 if (lower_offset_context) {
                                     outer_wall_gradient_dynamic_ctx.lower_valid = true;
+                                    outer_wall_gradient_dynamic_ctx.lower_layer = m_layer->lower_layer;
                                     outer_wall_gradient_dynamic_ctx.lower_offset_context = std::move(*lower_offset_context);
                                     outer_wall_gradient_dynamic_ctx.flow_boost_strength_pct = flow_boost_strength_pct;
                                     outer_wall_gradient_dynamic_ctx.flow_boost_max_pct = flow_boost_max_pct;
@@ -15751,6 +15792,7 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
                                     if (outer_wall_gradient_dynamic_ctx.lower_valid && !internal_boundary)
                                         mod.flow_scale *= protrusion_flow_boost_for_gcode(
                                             outer_wall_gradient_dynamic_ctx.lower_offset_context,
+                                            outer_wall_gradient_dynamic_ctx.lower_layer,
                                             texture_sample_point,
                                             outward_x,
                                             outward_y,
@@ -15917,6 +15959,7 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
         if (outer_wall_gradient_dynamic_ctx.lower_valid && !internal_boundary)
             mod.flow_scale *= protrusion_flow_boost_for_gcode(
                 outer_wall_gradient_dynamic_ctx.lower_offset_context,
+                outer_wall_gradient_dynamic_ctx.lower_layer,
                 texture_sample_point,
                 outward_x,
                 outward_y,
