@@ -6201,6 +6201,29 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(100.0));
 
+    def = this->add("texture_mapping_protrusion_flow_boost", coFloat);
+    def->label = L("Protruding colour flow boost");
+    def->category = L("Multimaterial");
+    def->tooltip = L("Extra outer wall flow where a texture-mapped layer sticks out past the layer below it, to fill the gap "
+                     "and fuse the two layers. The boost grows with how far the layer protrudes: 100% adds just enough "
+                     "plastic to fill the step, 0 turns the feature off. Flat areas and layers that line up with the layer "
+                     "below are not affected.");
+    def->sidetext = "%";
+    def->min = 0.0;
+    def->max = 300.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("texture_mapping_protrusion_flow_boost_max", coFloat);
+    def->label = L("Maximum protruding colour flow boost");
+    def->category = L("Multimaterial");
+    def->tooltip = L("Upper limit for the extra flow added by the protruding colour flow boost, as a percentage of the normal flow.");
+    def->sidetext = "%";
+    def->min = 0.0;
+    def->max = 100.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(20.0));
+
     def = this->add("texture_mapping_outer_wall_gradient_max_line_width", coFloat);
     def->label = L("Maximum outer wall line width");
     def->category = L("Multimaterial");

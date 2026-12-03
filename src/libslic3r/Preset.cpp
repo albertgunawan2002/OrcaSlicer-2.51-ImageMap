@@ -1496,6 +1496,8 @@ static std::vector<std::string> s_Preset_print_options{
     "single_extruder_multi_material_priming",
     "texture_mapping_background_color",
     "texture_mapping_outer_wall_gradient_global_strength",
+    "texture_mapping_protrusion_flow_boost",
+    "texture_mapping_protrusion_flow_boost_max",
     "texture_mapping_outer_wall_gradient_max_line_width",
     "texture_mapping_outer_wall_gradient_min_line_width",
     "toolchange_ordering",

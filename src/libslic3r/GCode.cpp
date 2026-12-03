@@ -8676,6 +8676,38 @@ static double flow_scale_for_target_width_for_gcode(float base_width_mm, float t
     return std::clamp(double(target_area / base_area), 0.01, 10.0);
 }
 
+// Extra flow factor (>= 1) for a texture wall segment whose outer edge sticks out past the layer below.
+// width_delta_mm is how far this layer's edge is pulled in from the surface; the layer below is evaluated at the same
+// surface point. 100% strength adds just enough plastic to fill the step (protrusion / line width), capped by max_boost_pct.
+static double protrusion_flow_boost_for_gcode(const TextureMappingOffsetContext &lower_context,
+                                              const Point                       &sample_point,
+                                              double                             outward_x,
+                                              double                             outward_y,
+                                              float                              surface_u_mm,
+                                              float                              surface_v_mm,
+                                              float                              layer_height_mm,
+                                              float                              width_delta_mm,
+                                              float                              max_width_delta_limit_mm,
+                                              float                              base_outer_width_mm,
+                                              float                              strength_pct,
+                                              float                              max_boost_pct)
+{
+    if (strength_pct <= 0.f || max_boost_pct <= 0.f || base_outer_width_mm <= 0.f || max_width_delta_limit_mm <= 0.f)
+        return 1.0;
+    const float lower_v_mm = std::isfinite(surface_v_mm) ? surface_v_mm - layer_height_mm : surface_v_mm;
+    const float lower_delta_mm = std::clamp(
+        texture_mapping_offset_surface_inset_mm(lower_context, sample_point, -outward_x, -outward_y, surface_u_mm, lower_v_mm),
+        0.f,
+        max_width_delta_limit_mm);
+    if (!std::isfinite(lower_delta_mm) || !std::isfinite(width_delta_mm))
+        return 1.0;
+    const float protrusion_mm = std::max(0.f, lower_delta_mm - width_delta_mm);
+    if (protrusion_mm <= 0.f)
+        return 1.0;
+    const float boost = std::min(max_boost_pct / 100.f, (strength_pct / 100.f) * protrusion_mm / base_outer_width_mm);
+    return 1.0 + double(std::max(0.f, boost));
+}
+
 static double bbox_distance_sq_to_point_for_gcode(const BoundingBox &bbox, const Point &point)
 {
     if (!bbox.defined)
@@ -15337,6 +15369,10 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
         float                     layer_height_mm { 0.2f };
         bool                      join_extrusion_path_at_corners { false };
         TextureMappingOffsetContext offset_context;
+        bool                      lower_valid { false };
+        TextureMappingOffsetContext lower_offset_context;
+        float                     flow_boost_strength_pct { 0.f };
+        float                     flow_boost_max_pct { 0.f };
     };
 
     struct OuterWallGradientJoinedSpan {
@@ -15560,6 +15596,28 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
                                                                                                 layer_height_mm,
                                                                                                 m_origin);
                             }
+                            const float flow_boost_strength_pct =
+                                std::max(0.f, float(m_config.texture_mapping_protrusion_flow_boost.value));
+                            const float flow_boost_max_pct =
+                                std::max(0.f, float(m_config.texture_mapping_protrusion_flow_boost_max.value));
+                            std::optional<TextureMappingOffsetContext> lower_offset_context;
+                            if (offset_context && flow_boost_strength_pct > 0.f && flow_boost_max_pct > 0.f &&
+                                layer_object != nullptr && m_layer != nullptr &&
+                                m_layer->lower_layer != nullptr && m_layer->id() > 0) {
+                                const unsigned int lower_component_id = texture_mgr.resolve_zone_component(
+                                    texture_zone_id, num_physical, int(m_layer->id()) - 1);
+                                if (lower_component_id != 0) {
+                                    lower_offset_context = build_texture_mapping_offset_context_for_layer(
+                                        *layer_object,
+                                        *m_layer->lower_layer,
+                                        *zone,
+                                        texture_zone_id,
+                                        lower_component_id,
+                                        base_outer_width_mm,
+                                        std::max(0.01f, float(m_layer->lower_layer->height)),
+                                        m_origin);
+                                }
+                            }
                             const bool high_resolution_texture_sampling =
                                 offset_context ? offset_context->high_resolution_texture_sampling : zone->high_resolution_sampling;
                             const bool compact_offset_mode =
@@ -15597,6 +15655,12 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
                                     zone->join_extrusion_path_at_corners &&
                                     zone->modulation_mode == int(TextureMappingZone::ModulationLineWidth);
                                 outer_wall_gradient_dynamic_ctx.offset_context = std::move(*offset_context);
+                                if (lower_offset_context) {
+                                    outer_wall_gradient_dynamic_ctx.lower_valid = true;
+                                    outer_wall_gradient_dynamic_ctx.lower_offset_context = std::move(*lower_offset_context);
+                                    outer_wall_gradient_dynamic_ctx.flow_boost_strength_pct = flow_boost_strength_pct;
+                                    outer_wall_gradient_dynamic_ctx.flow_boost_max_pct = flow_boost_max_pct;
+                                }
 
                                 outer_wall_gradient_segment_mods.reserve(path_polyline_2d.points.size() - 1);
 
@@ -15684,6 +15748,20 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
                                     }
 
                                     mod.flow_scale = flow_scale_for_target_width_for_gcode(flow_reference_width_mm, target_width_mm, layer_height_mm);
+                                    if (outer_wall_gradient_dynamic_ctx.lower_valid && !internal_boundary)
+                                        mod.flow_scale *= protrusion_flow_boost_for_gcode(
+                                            outer_wall_gradient_dynamic_ctx.lower_offset_context,
+                                            texture_sample_point,
+                                            outward_x,
+                                            outward_y,
+                                            surface_coord.u_mm,
+                                            surface_coord.v_mm,
+                                            layer_height_mm,
+                                            width_delta_mm,
+                                            max_width_delta_limit_mm,
+                                            base_outer_width_mm,
+                                            outer_wall_gradient_dynamic_ctx.flow_boost_strength_pct,
+                                            outer_wall_gradient_dynamic_ctx.flow_boost_max_pct);
                                     if (!std::isfinite(mod.flow_scale) || mod.flow_scale <= 0.) {
                                         outer_wall_gradient_segment_mods.emplace_back(OuterWallGradientSegmentMod{});
                                         continue;
@@ -15836,6 +15914,20 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
         mod.flow_scale = flow_scale_for_target_width_for_gcode(outer_wall_gradient_dynamic_ctx.flow_reference_width_mm,
                                                                target_width_mm,
                                                                outer_wall_gradient_dynamic_ctx.layer_height_mm);
+        if (outer_wall_gradient_dynamic_ctx.lower_valid && !internal_boundary)
+            mod.flow_scale *= protrusion_flow_boost_for_gcode(
+                outer_wall_gradient_dynamic_ctx.lower_offset_context,
+                texture_sample_point,
+                outward_x,
+                outward_y,
+                surface_coord.u_mm,
+                surface_coord.v_mm,
+                outer_wall_gradient_dynamic_ctx.layer_height_mm,
+                width_delta_mm,
+                max_width_delta_limit_mm,
+                outer_wall_gradient_dynamic_ctx.base_outer_width_mm,
+                outer_wall_gradient_dynamic_ctx.flow_boost_strength_pct,
+                outer_wall_gradient_dynamic_ctx.flow_boost_max_pct);
         if (!std::isfinite(mod.flow_scale) || mod.flow_scale <= 0.)
             return OuterWallGradientSegmentMod{};
         mod.target_width_mm = target_width_mm;

@@ -2120,6 +2120,8 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionString,             filename_format))
     ((ConfigOptionStrings,            post_process))
     ((ConfigOptionFloat,              texture_mapping_outer_wall_gradient_global_strength))
+    ((ConfigOptionFloat,              texture_mapping_protrusion_flow_boost))
+    ((ConfigOptionFloat,              texture_mapping_protrusion_flow_boost_max))
     ((ConfigOptionFloat,              texture_mapping_outer_wall_gradient_max_line_width))
     ((ConfigOptionFloat,              texture_mapping_outer_wall_gradient_min_line_width))
     ((ConfigOptionStrings,            slicing_pipeline_plugin))
