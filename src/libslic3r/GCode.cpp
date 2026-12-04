@@ -8711,6 +8711,130 @@ static float lower_layer_support_weight_for_gcode(const Layer &lower_layer, cons
     return std::clamp(1.f - float(signed_distance_mm) / tolerance_mm, 0.f, 1.f);
 }
 
+// ---- Protruding-colour flow boost for perimeter path modulation v2 ----
+// In this mode the colour comes from the wall path itself stepping in and out, and every wall is extruded at one width.
+// The boost compares each wall point with the lower layer's external wall: where this wall sits further out, the extra
+// plastic fills the step. The real (unmodulated) model outline decides whether the wall is supported or overhangs.
+
+static void collect_external_perimeter_lines_for_gcode(const ExtrusionEntity &entity, Lines &out)
+{
+    auto add_path = [&out](const ExtrusionPath &path) {
+        if (!is_external_perimeter(path.role()))
+            return;
+        for (const auto &line3 : path.polyline.lines())
+            out.emplace_back(Point(coord_t(line3.a.x()), coord_t(line3.a.y())), Point(coord_t(line3.b.x()), coord_t(line3.b.y())));
+    };
+    if (const ExtrusionPath *path = dynamic_cast<const ExtrusionPath *>(&entity)) {
+        add_path(*path);
+    } else if (const ExtrusionMultiPath *multipath = dynamic_cast<const ExtrusionMultiPath *>(&entity)) {
+        for (const ExtrusionPath &path : multipath->paths)
+            add_path(path);
+    } else if (const ExtrusionLoop *loop = dynamic_cast<const ExtrusionLoop *>(&entity)) {
+        for (const ExtrusionPath &path : loop->paths)
+            add_path(path);
+    } else if (const ExtrusionEntityCollection *collection = dynamic_cast<const ExtrusionEntityCollection *>(&entity)) {
+        for (const ExtrusionEntity *child : collection->entities)
+            if (child != nullptr)
+                collect_external_perimeter_lines_for_gcode(*child, out);
+    }
+}
+
+// Real model outline of a layer: the unmodulated raw slices when perimeter path modulation kept them, else the layer slices.
+static Lines layer_raw_outline_lines_for_gcode(const Layer &layer)
+{
+    ExPolygons raw;
+    for (const LayerRegion *region : layer.regions())
+        if (region != nullptr)
+            append(raw, region->unmodulated_raw_slices);
+    if (raw.empty())
+        return to_lines(layer.lslices);
+    return to_lines(union_ex(raw));
+}
+
+static size_t layer_outline_signature_for_gcode(const Layer &layer)
+{
+    size_t n = layer.lslices.size();
+    for (const LayerRegion *region : layer.regions())
+        if (region != nullptr)
+            n += 31 * region->unmodulated_raw_slices.size() + 7 * region->perimeters.entities.size();
+    return n;
+}
+
+// Cached AABB trees for one layer: its external wall centrelines and its real outline.
+struct LayerWallTrees
+{
+    const Layer                        *layer { nullptr };
+    double                              print_z { 0. };
+    size_t                              signature { 0 };
+    AABBTreeLines::LinesDistancer<Line> walls;
+    AABBTreeLines::LinesDistancer<Line> outline;
+};
+
+static const LayerWallTrees &layer_wall_trees_for_gcode(const Layer &layer, int slot)
+{
+    static thread_local LayerWallTrees caches[2];
+    LayerWallTrees &cache = caches[slot & 1];
+    const size_t signature = layer_outline_signature_for_gcode(layer);
+    if (cache.layer != &layer || cache.print_z != layer.print_z || cache.signature != signature) {
+        cache.layer     = &layer;
+        cache.print_z   = layer.print_z;
+        cache.signature = signature;
+        Lines wall_lines;
+        for (const LayerRegion *region : layer.regions())
+            if (region != nullptr)
+                collect_external_perimeter_lines_for_gcode(region->perimeters, wall_lines);
+        cache.walls   = AABBTreeLines::LinesDistancer<Line>(std::move(wall_lines));
+        cache.outline = AABBTreeLines::LinesDistancer<Line>(layer_raw_outline_lines_for_gcode(layer));
+    }
+    return cache;
+}
+
+// Flow factor (>= 1) for the wall point wall_point (a segment midpoint of the current layer's external wall).
+static double v2_protrusion_flow_scale_for_gcode(const Layer &layer,
+                                                 const Layer &lower_layer,
+                                                 const Point &wall_point,
+                                                 double       outward_x,
+                                                 double       outward_y,
+                                                 float        width_mm,
+                                                 float        strength_pct,
+                                                 float        max_pct)
+{
+    if (strength_pct <= 0.f || max_pct <= 0.f || width_mm <= 0.f)
+        return 1.0;
+    const LayerWallTrees &lower = layer_wall_trees_for_gcode(lower_layer, 1);
+    if (lower.walls.get_lines().empty())
+        return 1.0;
+
+    // How far this wall sits outward of the lower layer's wall (centreline to centreline; both use the same width).
+    const auto [dist_scaled, line_idx, closest] = lower.walls.distance_from_lines_extra<false>(wall_point);
+    if (!std::isfinite(dist_scaled) || line_idx == size_t(-1))
+        return 1.0;
+    const double protrusion_mm =
+        ((double(wall_point.x()) - closest.x()) * outward_x + (double(wall_point.y()) - closest.y()) * outward_y) * SCALING_FACTOR;
+    if (!std::isfinite(protrusion_mm) || protrusion_mm <= 0.0)
+        return 1.0;
+
+    // Overhang guard on the real model outline: project the wall point onto this layer's outline and ask whether
+    // the layer below still has material there.
+    float support = 1.f;
+    const LayerWallTrees &current = layer_wall_trees_for_gcode(layer, 0);
+    if (!current.outline.get_lines().empty() && !lower.outline.get_lines().empty()) {
+        const auto [surface_dist, surface_idx, surface_point] = current.outline.distance_from_lines_extra<false>(wall_point);
+        if (surface_idx != size_t(-1)) {
+            const Point surface(coord_t(std::llround(surface_point.x())), coord_t(std::llround(surface_point.y())));
+            const double signed_mm = unscale<double>(lower.outline.distance_from_lines<true>(surface));
+            const float  tolerance_mm = 0.5f * width_mm;
+            if (std::isfinite(signed_mm) && signed_mm > 0.0)
+                support = tolerance_mm > 0.f ? std::clamp(1.f - float(signed_mm) / tolerance_mm, 0.f, 1.f) : 0.f;
+        }
+    }
+    if (support <= 0.f)
+        return 1.0;
+
+    const float boost = std::min(max_pct / 100.f, (strength_pct / 100.f) * float(protrusion_mm) / width_mm) * support;
+    return 1.0 + double(std::max(0.f, boost));
+}
+
 // Extra flow factor (>= 1) for a texture wall segment whose outer edge sticks out past the layer below.
 // width_delta_mm is how far this layer's edge is pulled in from the surface; the layer below is evaluated at the same
 // surface point. 100% strength adds just enough plastic to fill the step (protrusion / line width), capped by max_boost_pct.
@@ -15879,6 +16003,62 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Perimeter path modulation v2: the wall geometry already carries the colour steps, so only the flow is adjusted.
+    if (!outer_wall_gradient_modulated_path &&
+        !path.is_force_no_extrusion() &&
+        is_external_perimeter(path.role()) &&
+        m_curr_print != nullptr &&
+        m_layer != nullptr &&
+        m_layer->lower_layer != nullptr &&
+        path_polyline_2d.points.size() >= 2 &&
+        m_config.texture_mapping_protrusion_flow_boost.value > 0. &&
+        m_config.texture_mapping_protrusion_flow_boost_max.value > 0.) {
+        const unsigned int v2_zone_id = unsigned(std::max(0, m_config.outer_wall_filament_id.value));
+        const TextureMappingManager &v2_texture_mgr = m_curr_print->texture_mapping_manager();
+        const TextureMappingZone *v2_zone =
+            (v2_zone_id > 0 && v2_texture_mgr.is_texture_mapping_zone_id(v2_zone_id)) ? v2_texture_mgr.zone_from_id(v2_zone_id) : nullptr;
+        if (v2_zone != nullptr && v2_zone->enabled && !v2_zone->deleted && v2_zone->uses_perimeter_path_modulation_v2()) {
+            const Layer &v2_lower_layer = *m_layer->lower_layer;
+            const Point  v2_object_center = m_layer->object()->bounding_box().center();
+            const float  v2_strength_pct = float(m_config.texture_mapping_protrusion_flow_boost.value);
+            const float  v2_max_pct = float(m_config.texture_mapping_protrusion_flow_boost_max.value);
+            const float  v2_width_mm = path.width > 0.f ? path.width : float(m_config.outer_wall_line_width.value);
+            std::vector<OuterWallGradientSegmentMod> v2_mods;
+            v2_mods.reserve(path_polyline_2d.points.size() - 1);
+            bool v2_any_boost = false;
+            for (const Line &line : path_polyline_2d.lines()) {
+                OuterWallGradientSegmentMod mod;
+                const double dx  = double(line.b.x()) - double(line.a.x());
+                const double dy  = double(line.b.y()) - double(line.a.y());
+                const double len = std::sqrt(dx * dx + dy * dy);
+                mod.length_mm = len * SCALING_FACTOR;
+                if (len > EPSILON) {
+                    const double mid_x = 0.5 * (double(line.a.x()) + double(line.b.x()));
+                    const double mid_y = 0.5 * (double(line.a.y()) + double(line.b.y()));
+                    const Point  mid_point(coord_t(std::llround(mid_x)), coord_t(std::llround(mid_y)));
+                    double outward_x = 0.0;
+                    double outward_y = 0.0;
+                    resolve_segment_shift_outward_normal_for_gcode(m_layer, mid_point, dx, dy, len,
+                                                                   mid_x - double(v2_object_center.x()),
+                                                                   mid_y - double(v2_object_center.y()),
+                                                                   outward_x, outward_y);
+                    const double scale = v2_protrusion_flow_scale_for_gcode(*m_layer, v2_lower_layer, mid_point, outward_x, outward_y,
+                                                                            v2_width_mm, v2_strength_pct, v2_max_pct);
+                    if (std::isfinite(scale) && scale > 0.)
+                        mod.flow_scale = scale;
+                    if (std::abs(mod.flow_scale - 1.0) > 1e-6)
+                        v2_any_boost = true;
+                }
+                v2_mods.emplace_back(mod);
+            }
+            if (v2_any_boost) {
+                outer_wall_gradient_segment_mods = std::move(v2_mods);
+                outer_wall_gradient_modulated_path = true;
+                outer_wall_gradient_texture_path = true;
             }
         }
     }
