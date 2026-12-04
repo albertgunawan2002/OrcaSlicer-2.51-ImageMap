@@ -7337,6 +7337,11 @@ void Tab::load_current_preset()
             wxGetApp().obj_list()->update_objects_list_filament_column(1);
     }
     if (m_type == Preset::TYPE_PRINT) {
+        // ImageMap zones live in the process preset: switching preset switches the zones.
+        if (m_preset_bundle->sync_texture_mapping_from_print_preset()) {
+            if (wxGetApp().plater() != nullptr)
+                wxGetApp().plater()->sidebar().update_texture_mapping_panel(false);
+        }
         add_selected_process_columns_for_new_tools(*m_preset_bundle);
         if (auto tab = wxGetApp().plate_tab) {
             tab->m_config->apply(*m_config);

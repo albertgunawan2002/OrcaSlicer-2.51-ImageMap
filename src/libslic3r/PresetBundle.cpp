@@ -822,6 +822,37 @@ PresetBundle& PresetBundle::operator=(const PresetBundle &rhs)
     return *this;
 }
 
+bool PresetBundle::sync_texture_mapping_from_print_preset()
+{
+    const DynamicPrintConfig &print_cfg = this->prints.get_edited_preset().config;
+    const ConfigOptionStrings *color_opt = this->project_config.option<ConfigOptionStrings>("filament_colour", false);
+    bool changed = false;
+    auto copy_key = [&](const char *key) {
+        const ConfigOptionString *src = print_cfg.option<ConfigOptionString>(key);
+        if (src == nullptr || src->value.empty())
+            return false;
+        ConfigOptionString *dst = this->project_config.option<ConfigOptionString>(key);
+        if (dst == nullptr) {
+            this->project_config.set_key_value(key, new ConfigOptionString(src->value));
+            return true;
+        }
+        if (dst->value == src->value)
+            return false;
+        dst->value = src->value;
+        return true;
+    };
+    if (copy_key("texture_mapping_definitions")) {
+        changed = true;
+        this->texture_mapping_zones.load_entries(this->project_config.opt_string("texture_mapping_definitions"),
+                                                 color_opt != nullptr ? color_opt->values : std::vector<std::string>());
+    }
+    if (copy_key("texture_mapping_global_settings")) {
+        changed = true;
+        this->texture_mapping_global_settings.load(this->project_config.opt_string("texture_mapping_global_settings"));
+    }
+    return changed;
+}
+
 void PresetBundle::reset(bool delete_files)
 {
     // Clear the existing presets, delete their respective files.

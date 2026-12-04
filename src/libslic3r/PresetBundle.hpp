@@ -533,6 +533,9 @@ public:
     DynamicPrintConfig          project_config;
     TextureMappingManager       texture_mapping_zones;
     TextureMappingGlobalSettings texture_mapping_global_settings;
+    // Copies the ImageMap zones / global settings stored in the selected print preset into the project config and managers.
+    // Returns true when anything was taken over. Presets without stored zones leave the project untouched.
+    bool sync_texture_mapping_from_print_preset();
 
     // There will be an entry for each system profile loaded,
     // and the system profiles will point to the VendorProfile instances owned by PresetBundle::vendors.
