@@ -8808,19 +8808,33 @@ static double v2_protrusion_flow_scale_for_gcode(const Layer &layer,
     if (lower.walls.get_lines().empty())
         return 1.0;
 
-    // How far this wall sits outward of the lower layer's wall (centreline to centreline; both use the same width).
+    // The matching wall of the layer below (centreline to centreline; both use the same width).
     const auto [dist_scaled, line_idx, closest] = lower.walls.distance_from_lines_extra<false>(wall_point);
     if (!std::isfinite(dist_scaled) || line_idx == size_t(-1))
         return 1.0;
-    const double protrusion_mm =
-        ((double(wall_point.x()) - closest.x()) * outward_x + (double(wall_point.y()) - closest.y()) * outward_y) * SCALING_FACTOR;
+    // No wall of the layer below near this one: a new feature, not a colour step.
+    if (dist_scaled * SCALING_FACTOR > 2.0 * double(width_mm))
+        return 1.0;
+    const LayerWallTrees &current = layer_wall_trees_for_gcode(layer, 0);
+    double protrusion_mm = 0.0;
+    if (!current.outline.get_lines().empty() && !lower.outline.get_lines().empty()) {
+        // Only the step the colour makes counts. Each wall is inset from its own layer's real (unmodulated) outline by
+        // the colour offset; a sloped surface moves the outline and the wall together, so comparing the insets cancels
+        // the slope, while the plain wall-to-wall distance would boost every layer of a slope (e.g. a closing roof).
+        const Point closest_point(coord_t(std::llround(closest.x())), coord_t(std::llround(closest.y())));
+        const double inset_here_mm  = unscale<double>(current.outline.distance_from_lines<false>(wall_point));
+        const double inset_below_mm = unscale<double>(lower.outline.distance_from_lines<false>(closest_point));
+        protrusion_mm = inset_below_mm - inset_here_mm;
+    } else {
+        protrusion_mm =
+            ((double(wall_point.x()) - closest.x()) * outward_x + (double(wall_point.y()) - closest.y()) * outward_y) * SCALING_FACTOR;
+    }
     if (!std::isfinite(protrusion_mm) || protrusion_mm <= 0.0)
         return 1.0;
 
     // Overhang guard on the real model outline: project the wall point onto this layer's outline and ask whether
     // the layer below still has material there.
     float support = 1.f;
-    const LayerWallTrees &current = layer_wall_trees_for_gcode(layer, 0);
     if (!current.outline.get_lines().empty() && !lower.outline.get_lines().empty()) {
         const auto [surface_dist, surface_idx, surface_point] = current.outline.distance_from_lines_extra<false>(wall_point);
         if (surface_idx != size_t(-1)) {

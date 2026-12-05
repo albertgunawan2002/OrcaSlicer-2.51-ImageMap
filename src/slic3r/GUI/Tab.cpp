@@ -2806,7 +2806,13 @@ void Tab::apply_searcher()
 void Tab::cache_config_diff(const std::vector<std::string>& selected_options, const DynamicPrintConfig* config/* = nullptr*/)
 {
     m_cache_options = selected_options;
-    m_cache_config.apply_only(config ? *config : m_presets->get_edited_preset().config, selected_options);
+    // ImageMap zones belong to each process preset; transferring them would make the zones follow the switch.
+    if (m_type == Preset::TYPE_PRINT)
+        m_cache_options.erase(std::remove_if(m_cache_options.begin(), m_cache_options.end(), [](const std::string &key) {
+                                  return key == "texture_mapping_definitions" || key == "texture_mapping_global_settings";
+                              }),
+                              m_cache_options.end());
+    m_cache_config.apply_only(config ? *config : m_presets->get_edited_preset().config, m_cache_options);
 }
 
 void Tab::apply_config_from_cache()

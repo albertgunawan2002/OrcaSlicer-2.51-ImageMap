@@ -536,6 +536,8 @@ public:
     // Copies the ImageMap zones / global settings stored in the selected print preset into the project config and managers.
     // Returns true when anything was taken over. Presets without stored zones leave the project untouched.
     bool sync_texture_mapping_from_print_preset();
+    // Name of the print preset whose zones the project currently holds (see sync_texture_mapping_from_print_preset()).
+    std::string texture_mapping_synced_print_preset;
 
     // There will be an entry for each system profile loaded,
     // and the system profiles will point to the VendorProfile instances owned by PresetBundle::vendors.

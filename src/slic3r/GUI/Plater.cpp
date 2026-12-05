@@ -1385,6 +1385,8 @@ static bool set_texture_mapping_config_string(DynamicPrintConfig &config,
 
 static bool canonicalize_texture_mapping_config(PresetBundle &bundle, bool sync_model)
 {
+    // A newly selected process preset brings its own zones; take them before the project's are written back into it.
+    bundle.sync_texture_mapping_from_print_preset();
     DynamicPrintConfig &project_config = bundle.project_config;
     DynamicPrintConfig &print_config = bundle.prints.get_edited_preset().config;
     const ConfigOptionStrings *color_opt = project_config.option<ConfigOptionStrings>("filament_colour", false);

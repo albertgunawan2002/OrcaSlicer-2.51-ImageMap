@@ -824,7 +824,14 @@ PresetBundle& PresetBundle::operator=(const PresetBundle &rhs)
 
 bool PresetBundle::sync_texture_mapping_from_print_preset()
 {
-    const DynamicPrintConfig &print_cfg = this->prints.get_edited_preset().config;
+    const Preset             &print_preset = this->prints.get_edited_preset();
+    // Only when another process preset was selected: while the same preset stays selected, the project's zones
+    // (with any unsaved edits) are the current ones. Without this check the project's old zones could be copied
+    // back over the newly selected preset before this ran, and the zones seemed to follow every preset switch.
+    if (print_preset.name == this->texture_mapping_synced_print_preset)
+        return false;
+    this->texture_mapping_synced_print_preset = print_preset.name;
+    const DynamicPrintConfig &print_cfg = print_preset.config;
     const ConfigOptionStrings *color_opt = this->project_config.option<ConfigOptionStrings>("filament_colour", false);
     bool changed = false;
     auto copy_key = [&](const char *key) {
