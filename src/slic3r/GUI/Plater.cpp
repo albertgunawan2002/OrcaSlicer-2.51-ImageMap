@@ -24381,6 +24381,12 @@ int Plater::new_project(bool skip_confirm, bool silent, const wxString& project_
         ProjectDirtyStateManager::NotificationSuppressor dirty_notify_suppressor(p->dirty_state);
 
         reset(transfer_preset_changes, reload_presets);
+        // A new project starts with the selected process preset's zones (none if it has none), not the old project's.
+        if (PresetBundle *bundle = wxGetApp().preset_bundle) {
+            bundle->texture_mapping_synced_print_preset.clear();
+            bundle->sync_texture_mapping_from_print_preset(true);
+            sidebar().update_texture_mapping_panel(false);
+        }
         reset_project_dirty_after_save();
         reset_project_dirty_initial_presets();
         wxGetApp().update_saved_preset_from_current_preset();

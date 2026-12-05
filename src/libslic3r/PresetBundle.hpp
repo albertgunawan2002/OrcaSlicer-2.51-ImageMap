@@ -535,7 +535,8 @@ public:
     TextureMappingGlobalSettings texture_mapping_global_settings;
     // Copies the ImageMap zones / global settings stored in the selected print preset into the project config and managers.
     // Returns true when anything was taken over. Presets without stored zones leave the project untouched.
-    bool sync_texture_mapping_from_print_preset();
+    // clear_when_missing: a preset without zones clears the project's zones (only safe with no objects, e.g. a new project).
+    bool sync_texture_mapping_from_print_preset(bool clear_when_missing = false);
     // Name of the print preset whose zones the project currently holds (see sync_texture_mapping_from_print_preset()).
     std::string texture_mapping_synced_print_preset;
 

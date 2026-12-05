@@ -822,7 +822,7 @@ PresetBundle& PresetBundle::operator=(const PresetBundle &rhs)
     return *this;
 }
 
-bool PresetBundle::sync_texture_mapping_from_print_preset()
+bool PresetBundle::sync_texture_mapping_from_print_preset(bool clear_when_missing)
 {
     const Preset             &print_preset = this->prints.get_edited_preset();
     // Only when another process preset was selected: while the same preset stays selected, the project's zones
@@ -836,8 +836,15 @@ bool PresetBundle::sync_texture_mapping_from_print_preset()
     bool changed = false;
     auto copy_key = [&](const char *key) {
         const ConfigOptionString *src = print_cfg.option<ConfigOptionString>(key);
-        if (src == nullptr || src->value.empty())
-            return false;
+        if (src == nullptr || src->value.empty()) {
+            if (!clear_when_missing)
+                return false;
+            ConfigOptionString *dst = this->project_config.option<ConfigOptionString>(key);
+            if (dst == nullptr || dst->value.empty())
+                return false;
+            dst->value.clear();
+            return true;
+        }
         ConfigOptionString *dst = this->project_config.option<ConfigOptionString>(key);
         if (dst == nullptr) {
             this->project_config.set_key_value(key, new ConfigOptionString(src->value));

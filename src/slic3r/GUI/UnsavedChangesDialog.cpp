@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 #include <boost/algorithm/string.hpp>
+#include <nlohmann/json.hpp>
 
 #include <wx/colour.h>
 #include <wx/dataview.h>
@@ -1959,7 +1960,33 @@ void UnsavedChangesDialog::update_tree(Preset::Type type, PresetCollection* pres
             int variant_index = -2;
             const Search::Option &option = index.get_option(opt_key, type, variant_index);
             if (variant_index == -2) {
-                // When founded option isn't the correct one.
+                // ImageMap zones are stored in the process preset but have no field on a settings page, so they are
+                // not in the search index. List them anyway, otherwise the dialog shows up with an empty list.
+                if (type == Preset::TYPE_PRINT &&
+                    (opt_key == "texture_mapping_definitions" || opt_key == "texture_mapping_global_settings")) {
+                    auto summarize = [&opt_key](const DynamicPrintConfig &cfg) -> wxString {
+                        const ConfigOptionString *opt = cfg.option<ConfigOptionString>(opt_key);
+                        if (opt == nullptr || opt->value.empty())
+                            return _L("None");
+                        if (opt_key == "texture_mapping_global_settings")
+                            return _L("Custom");
+                        size_t zones = 0;
+                        try {
+                            const nlohmann::json root = nlohmann::json::parse(opt->value);
+                            zones = root.is_array() ? root.size() : 1;
+                        } catch (...) {
+                            zones = 1;
+                        }
+                        return wxString::Format(_L("%d zone(s)"), int(zones));
+                    };
+                    const wxString label = opt_key == "texture_mapping_definitions" ? _L("Texture mapping zones") :
+                                                                                     _L("Texture mapping global settings");
+                    PresetItem pi = {type, opt_key, _L("Texture Mapping"), wxString(), label, summarize(old_config), summarize(new_config)};
+                    pi.has_icon    = false;
+                    pi.extruder_id = 0;
+                    m_presetitems.push_back(pi);
+                }
+                // Otherwise it isn't the correct option.
                 // It can be for dirty_options: "default_print_profile", "printer_model", "printer_settings_id",
                 // because of they don't exist in the index
                 continue;
