@@ -7339,8 +7339,12 @@ void Tab::load_current_preset()
     if (m_type == Preset::TYPE_PRINT) {
         // ImageMap zones live in the process preset: switching preset switches the zones.
         if (m_preset_bundle->sync_texture_mapping_from_print_preset()) {
-            if (wxGetApp().plater() != nullptr)
-                wxGetApp().plater()->sidebar().update_texture_mapping_panel(false);
+            // Rebuilding the panel destroys its row widgets, so never do it synchronously here
+            // (this can be reached from a widget's own event handler or during startup).
+            wxGetApp().CallAfter([]() {
+                if (Plater *plater = wxGetApp().plater(); plater != nullptr && wxGetApp().preset_bundle != nullptr)
+                    plater->sidebar().update_texture_mapping_panel(false);
+            });
         }
         add_selected_process_columns_for_new_tools(*m_preset_bundle);
         if (auto tab = wxGetApp().plate_tab) {
