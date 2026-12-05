@@ -1986,9 +1986,22 @@ void UnsavedChangesDialog::update_tree(Preset::Type type, PresetCollection* pres
                     pi.extruder_id = 0;
                     m_presetitems.push_back(pi);
                 }
-                // Otherwise it isn't the correct option.
-                // It can be for dirty_options: "default_print_profile", "printer_model", "printer_settings_id",
-                // because of they don't exist in the index
+                else if (opt_key != "default_print_profile" && opt_key != "default_filament_profile" &&
+                         opt_key != "printer_model" && opt_key != "printer_settings_id" && opt_key != "print_settings_id" &&
+                         opt_key != "filament_settings_id" && opt_key != "inherits" && opt_key != "compatible_printers" &&
+                         opt_key != "compatible_prints") {
+                    // Any other changed option without a field on a settings page (e.g. one the ImageMap fork stores in
+                    // the preset). Without a row the dialog would pop up with an empty list.
+                    const ConfigOptionDef *def = old_config.def() ? old_config.def()->get(get_pure_opt_key(opt_key)) : nullptr;
+                    const wxString label = def != nullptr && !def->label.empty() ? _(def->label) : from_u8(opt_key);
+                    PresetItem pi = {type, opt_key, _L("Other"), wxString(), label,
+                                     get_string_value(opt_key, old_config), get_string_value(opt_key, new_config)};
+                    pi.has_icon    = value_clips(pi.old_value) || value_clips(pi.new_value);
+                    pi.extruder_id = 0;
+                    m_presetitems.push_back(pi);
+                }
+                // "default_print_profile", "printer_model", "printer_settings_id" and the like aren't in the index
+                // and aren't worth a row.
                 continue;
             }
             wxString category = option.category_local;
