@@ -1590,6 +1590,9 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool, detect_overhang_wall))
     ((ConfigOptionBool, unsupported_wall_last))
     ((ConfigOptionInt, outer_wall_filament_id))
+    // ImageMap: per object/part, so one object can use a different boost.
+    ((ConfigOptionFloat, texture_mapping_protrusion_flow_boost))
+    ((ConfigOptionFloat, texture_mapping_protrusion_flow_boost_max))
     ((ConfigOptionInt, inner_wall_filament_id))
     ((ConfigOptionFloatOrPercent, inner_wall_line_width))
     ((ConfigOptionFloatsNullable, inner_wall_speed))
@@ -2120,8 +2123,6 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionString,             filename_format))
     ((ConfigOptionStrings,            post_process))
     ((ConfigOptionFloat,              texture_mapping_outer_wall_gradient_global_strength))
-    ((ConfigOptionFloat,              texture_mapping_protrusion_flow_boost))
-    ((ConfigOptionFloat,              texture_mapping_protrusion_flow_boost_max))
     ((ConfigOptionFloat,              texture_mapping_outer_wall_gradient_max_line_width))
     ((ConfigOptionFloat,              texture_mapping_outer_wall_gradient_min_line_width))
     ((ConfigOptionStrings,            slicing_pipeline_plugin))
