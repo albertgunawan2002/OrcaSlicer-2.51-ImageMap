@@ -693,26 +693,35 @@ TEST_CASE("Overhang data computed ahead of the generator gives the same wall spe
     check_identical(estimate_walls(precomputed, cage.object, *cage.layer), expected);
 }
 
-TEST_CASE("Overhang distances measured against another layer than the previous one are not used", "[ExtrusionProcessor]")
+TEST_CASE("Walls are measured against the layer below them whichever layer was prepared before", "[ExtrusionProcessor][Regression]")
 {
+    // Nothing, the layer two below, or the same layer.
+    const int  prepared_before = GENERATE(0, 1, 2);
+    const bool precomputed     = GENERATE(false, true);
+    CAPTURE(prepared_before, precomputed);
     const SlicedCage cage;
-    const Layer     *two_below = cage.layer->lower_layer->lower_layer;
+    const Layer     *one_below = cage.layer->lower_layer;
+    REQUIRE(one_below != nullptr);
+    const Layer     *two_below = one_below->lower_layer;
     REQUIRE(two_below != nullptr);
 
-    ExtrusionQualityEstimator queried;
-    queried.prepare_for_new_layer(cage.object, two_below);
-    queried.prepare_for_new_layer(cage.object, cage.layer);
-    const Walls expected = estimate_walls(queried, cage.object, *cage.layer);
-    ExtrusionQualityEstimator one_below;
-    one_below.prepare_for_new_layer(cage.object, cage.layer->lower_layer);
-    one_below.prepare_for_new_layer(cage.object, cage.layer);
-    REQUIRE(any_difference(estimate_walls(one_below, cage.object, *cage.layer), expected));
+    ExtrusionQualityEstimator continuous;
+    continuous.prepare_for_new_layer(cage.object, one_below);
+    continuous.prepare_for_new_layer(cage.object, cage.layer);
+    const Walls expected = estimate_walls(continuous, cage.object, *cage.layer);
+    // Measured against the layer two below, the walls differ, so matching `expected` below is no coincidence.
+    ExtrusionQualityEstimator stale;
+    stale.prepare_for_new_layer(cage.object, one_below);
+    REQUIRE(any_difference(estimate_walls(stale, cage.object, *cage.layer), expected));
 
-    ExtrusionQualityEstimator precomputed;
-    precomputed.prepare_for_new_layer(cage.object, two_below);
-    precomputed.set_precomputed_layers({precompute_overhang_layer(cage.object, *cage.layer)});
-    precomputed.prepare_for_new_layer(cage.object, cage.layer);
-    check_identical(estimate_walls(precomputed, cage.object, *cage.layer), expected);
+    const Layer *const prepared_layers[] = {nullptr, two_below, cage.layer};
+    ExtrusionQualityEstimator estimator;
+    if (prepared_layers[prepared_before] != nullptr)
+        estimator.prepare_for_new_layer(cage.object, prepared_layers[prepared_before]);
+    if (precomputed)
+        estimator.set_precomputed_layers({precompute_overhang_layer(cage.object, *cage.layer)});
+    estimator.prepare_for_new_layer(cage.object, cage.layer);
+    check_identical(estimate_walls(estimator, cage.object, *cage.layer), expected);
 }
 
 TEST_CASE("Overhang data computed for another layer is not used", "[ExtrusionProcessor]")
@@ -726,9 +735,9 @@ TEST_CASE("Overhang data computed for another layer is not used", "[ExtrusionPro
     queried.prepare_for_new_layer(cage.object, one_below);
     queried.prepare_for_new_layer(cage.object, cage.layer);
     const Walls expected = estimate_walls(queried, cage.object, *cage.layer);
+    // Measures the walls against the layer below one_below, the layer the data computed for one_below holds.
     ExtrusionQualityEstimator two_below;
-    two_below.prepare_for_new_layer(cage.object, one_below->lower_layer);
-    two_below.prepare_for_new_layer(cage.object, cage.layer);
+    two_below.prepare_for_new_layer(cage.object, one_below);
     REQUIRE(any_difference(estimate_walls(two_below, cage.object, *cage.layer), expected));
 
     ExtrusionQualityEstimator precomputed;
