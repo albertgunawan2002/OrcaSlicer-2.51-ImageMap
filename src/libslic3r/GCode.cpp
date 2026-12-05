@@ -8775,8 +8775,9 @@ struct LayerWallTrees
 
 static const LayerWallTrees &layer_wall_trees_for_gcode(const Layer &layer, int slot)
 {
-    static thread_local LayerWallTrees caches[2];
-    LayerWallTrees &cache = caches[slot & 1];
+    // Slot 0: the layer being exported, 1: the layer below, 2: the layer above.
+    static thread_local LayerWallTrees caches[3];
+    LayerWallTrees &cache = caches[std::clamp(slot, 0, 2)];
     const size_t signature = layer_outline_signature_for_gcode(layer);
     if (cache.layer != &layer || cache.print_z != layer.print_z || cache.signature != signature) {
         cache.layer     = &layer;
@@ -12730,6 +12731,85 @@ static float component_angular_influence_for_gcode(unsigned int                 
     return 0.f;
 }
 
+// Seam hiding for perimeter path modulation v2 zones. The walls are already moved by the colour offset, so the
+// best place for the seam is where the walls of the layers above and below stick out furthest past this wall: the
+// seam then sits in a groove they cover.
+static std::optional<PreferredSeamPoint> v2_seam_hiding_hint_for_gcode(const Layer        &layer,
+                                                                        const ExtrusionLoop &loop,
+                                                                        const Point         &object_center,
+                                                                        double               nozzle_mm)
+{
+    const Layer *upper = layer.upper_layer;
+    const Layer *lower = layer.lower_layer;
+    if (upper == nullptr && lower == nullptr)
+        return std::nullopt;
+    const LayerWallTrees *upper_trees = upper != nullptr ? &layer_wall_trees_for_gcode(*upper, 2) : nullptr;
+    const LayerWallTrees *lower_trees = lower != nullptr ? &layer_wall_trees_for_gcode(*lower, 1) : nullptr;
+    if ((upper_trees == nullptr || upper_trees->walls.get_lines().empty()) &&
+        (lower_trees == nullptr || lower_trees->walls.get_lines().empty()))
+        return std::nullopt;
+
+    struct Candidate { Point point; float cover_mm; double length_mm; };
+    std::vector<Candidate> candidates;
+    double total_length_mm = 0.;
+    for (const ExtrusionPath &path : loop.paths) {
+        const double width_mm = std::max(0.1, double(path.width));
+        const auto &pts = path.polyline.points;
+        for (size_t i = 1; i < pts.size(); ++i) {
+            const Point a(to_2d(pts[i - 1]));
+            const Point b(to_2d(pts[i]));
+            const double dx = double(b.x() - a.x()), dy = double(b.y() - a.y());
+            const double len = std::sqrt(dx * dx + dy * dy);
+            if (len < 1.)
+                continue;
+            const double len_mm = unscale<double>(len);
+            // Up to one sample every 0.5 mm along the segment.
+            const int samples = std::clamp(int(std::ceil(len_mm / 0.5)), 1, 64);
+            for (int k = 0; k < samples; ++k) {
+                const double t = (k + 0.5) / samples;
+                const Point p(coord_t(a.x() + dx * t), coord_t(a.y() + dy * t));
+                double ox = 0., oy = 0.;
+                resolve_segment_shift_outward_normal_for_gcode(&layer, p, dx, dy, len,
+                                                               double(p.x() - object_center.x()), double(p.y() - object_center.y()), ox, oy);
+                float cover = std::numeric_limits<float>::max();
+                bool  valid = false;
+                for (const LayerWallTrees *trees : { upper_trees, lower_trees }) {
+                    if (trees == nullptr || trees->walls.get_lines().empty())
+                        continue;
+                    const auto [dist, idx, closest] = trees->walls.distance_from_lines_extra<false>(p);
+                    if (!std::isfinite(dist) || idx == size_t(-1) || unscale<double>(dist) > 2. * width_mm) {
+                        // No matching wall on that side (a top or bottom edge): nothing covers the seam there.
+                        cover = std::min(cover, 0.f);
+                        valid = true;
+                        continue;
+                    }
+                    const double outward_mm = ((closest.x() - double(p.x())) * ox + (closest.y() - double(p.y())) * oy) * SCALING_FACTOR;
+                    cover = std::min(cover, float(outward_mm));
+                    valid = true;
+                }
+                if (!valid)
+                    continue;
+                candidates.push_back({ p, cover, len_mm / samples });
+                total_length_mm += len_mm / samples;
+            }
+        }
+    }
+    if (candidates.empty() || total_length_mm <= EPSILON)
+        return std::nullopt;
+
+    const auto best = std::max_element(candidates.begin(), candidates.end(),
+                                       [](const Candidate &l, const Candidate &r) { return l.cover_mm < r.cover_mm; });
+    double mean_cover_mm = 0.;
+    for (const Candidate &c : candidates)
+        mean_cover_mm += c.cover_mm * c.length_mm;
+    mean_cover_mm /= total_length_mm;
+    // Only steer the seam where the neighbours really cover it and the spot stands out from the rest of the loop.
+    if (best->cover_mm < 0.03f || best->cover_mm - float(mean_cover_mm) < 0.02f)
+        return std::nullopt;
+    const float confidence = std::clamp(0.45f + 0.55f * best->cover_mm / std::max(0.05f, 0.25f * float(nozzle_mm)), 0.f, 1.f);
+    return PreferredSeamPoint{ best->point, best->cover_mm, confidence };
+}
+
 std::optional<PreferredSeamPoint> GCode::texture_mapping_seam_hiding_hint(const ExtrusionLoop &loop)
 {
     if (m_curr_print == nullptr ||
@@ -12748,6 +12828,13 @@ std::optional<PreferredSeamPoint> GCode::texture_mapping_seam_hiding_hint(const 
     const TextureMappingZone *zone = texture_mgr.zone_from_id(texture_zone_id);
     if (zone == nullptr || !zone->seam_hiding)
         return std::nullopt;
+
+    // Path modulation v2 moves the wall geometry itself, so the width-based estimate below doesn't apply.
+    if (zone->uses_perimeter_path_modulation_v2())
+        return m_layer->object() != nullptr ?
+                   v2_seam_hiding_hint_for_gcode(*m_layer, loop, m_layer->object()->bounding_box().center(),
+                                                 m_config.nozzle_diameter.values.empty() ? 0.4 : m_config.nozzle_diameter.values.front()) :
+                   std::nullopt;
 
     const bool vertex_color_match_mode = is_vertex_color_match_overhang_row_for_gcode(*zone);
     const bool offset_gradient_mode = is_2d_offset_gradient_row_for_gcode(*zone);
