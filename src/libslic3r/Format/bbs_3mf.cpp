@@ -6373,8 +6373,9 @@ static void append_triangle_material_data(std::vector<uint8_t> &uv_valid,
             if (shared_volume) {
                 const TriangleMesh& trangle_mesh = volume->mesh();
                 Vec3d shift = trangle_mesh.get_init_shift();
+                // The shift is in mesh coordinates, so it goes through the component's rotation and scale, as on the mesh's first use.
                 if (!shift.isApprox(Vec3d::Zero()))
-                    volume->translate(shift);
+                    volume->translate(comp_transformatino.get_matrix_no_offset() * shift);
             }
 
             m_volume_subobject_ids[volume] = sub_object->id;
