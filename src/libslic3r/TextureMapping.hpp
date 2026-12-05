@@ -17,6 +17,11 @@
 
 namespace Slic3r {
 
+// Texture mapping zones take filament ids from this range, past the filament slots (see allocate_zone_id()).
+inline constexpr unsigned int kTextureMappingZoneIdBase = 99;
+inline constexpr unsigned int kTextureMappingZoneIdMax  = 255;
+
+
 struct TextureMappingZone
 {
     static constexpr float DefaultPreviewOpacityPct = 100.f;

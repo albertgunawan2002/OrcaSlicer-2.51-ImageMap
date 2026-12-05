@@ -3234,17 +3234,24 @@ static int filament_slot_count(const DynamicPrintConfig& config)
     return colours != nullptr ? int(colours->values.size()) : std::numeric_limits<int>::max();
 }
 
+// ImageMap texture zones use ids from their own range, past the filament slots. They are real filaments to the
+// slicer (expanded into their component filaments later), never stale ids.
+static bool is_texture_zone_filament_id(int filament_id)
+{
+    return filament_id >= int(kTextureMappingZoneIdBase) && filament_id <= int(kTextureMappingZoneIdMax);
+}
+
 // The slicer prints an object's, part's or layer range's filament id past the last slot with filament 1.
 static int printed_filament(int filament_id, int filament_count)
 {
-    return filament_id <= filament_count ? filament_id : 1;
+    return filament_id <= filament_count || is_texture_zone_filament_id(filament_id) ? filament_id : 1;
 }
 
 static int print_wide_filament(const DynamicPrintConfig& config, const char* key, int filament_count, int past_last_slot)
 {
     const ConfigOption* opt = config.option(key);
     const int filament_id = opt != nullptr ? opt->getInt() : 0;
-    return filament_id <= filament_count ? filament_id : past_last_slot;
+    return filament_id <= filament_count || is_texture_zone_filament_id(filament_id) ? filament_id : past_last_slot;
 }
 
 static void append_filament_setting(const ModelConfig& config, const char* key, int filament_count, std::vector<int>& filaments)
@@ -3265,7 +3272,7 @@ static void append_volume_and_layer_range_filaments(const ModelObject& object, i
     for (const ModelVolume* mv : object.volumes) {
         std::vector<int> volume_extruders = mv->get_extruders();
         // The slicer prints the volume's own filament id past the last slot with filament 1.
-        if (const int own_filament = mv->extruder_id(); own_filament > filament_count)
+        if (const int own_filament = mv->extruder_id(); own_filament > filament_count && !is_texture_zone_filament_id(own_filament))
             std::replace(volume_extruders.begin(), volume_extruders.end(), own_filament, 1);
         filaments.insert(filaments.end(), volume_extruders.begin(), volume_extruders.end());
         // Only parts and modifiers make print regions, so another volume's feature filaments never print.

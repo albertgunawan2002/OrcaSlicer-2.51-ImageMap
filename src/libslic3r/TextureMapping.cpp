@@ -23,8 +23,8 @@ const bool TextureMappingZone::ShowAllTopSurfaceContoningInfillModes = false;
 
 namespace {
 
-constexpr unsigned int TextureMappingZoneIdBase = 99;
-constexpr unsigned int MaxTextureMappingZoneId = 255;
+constexpr unsigned int TextureMappingZoneIdBase = kTextureMappingZoneIdBase;
+constexpr unsigned int MaxTextureMappingZoneId = kTextureMappingZoneIdMax;
 constexpr const char *TextureMappingGapDisplayColor = "#8C8C8C";
 constexpr float TextureMappingPoorColorMatchDistance = 0.22f;
 
