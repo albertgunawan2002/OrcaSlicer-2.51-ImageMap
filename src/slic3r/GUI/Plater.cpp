@@ -9477,7 +9477,10 @@ Sidebar::Sidebar(Plater *parent)
     auto *sizer = new wxBoxSizer(wxVERTICAL);
     sizer->Add(p->scrolled, 1, wxEXPAND);
     SetSizer(sizer);
-    update_texture_mapping_panel();
+    // Zones now come with the selected process preset, so there can already be rows to build here.
+    // Building their combo boxes inside the constructor crashes (the window is not realized yet),
+    // so refresh once the event loop is running.
+    CallAfter([this]() { update_texture_mapping_panel(); });
 }
 
 Sidebar::~Sidebar() {}
