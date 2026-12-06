@@ -2483,6 +2483,7 @@ bool TextureMappingZone::operator==(const TextureMappingZone &rhs) const
            seam_hiding == rhs.seam_hiding &&
            layer_order_dither == rhs.layer_order_dither &&
            edge_protection == rhs.edge_protection &&
+           skip_unused_filaments == rhs.skip_unused_filaments &&
            nonlinear_offset_adjustment == rhs.nonlinear_offset_adjustment &&
            modulation_mode == rhs.modulation_mode &&
            use_modulated_overhang_geometry_for_support == rhs.use_modulated_overhang_geometry_for_support &&
@@ -2928,6 +2929,7 @@ std::string TextureMappingManager::serialize_entries()
         texture["hide_seams"] = zone.seam_hiding;
         texture["layer_order_dither"] = zone.layer_order_dither;
         texture["edge_protection"] = zone.edge_protection;
+        texture["skip_unused_filaments"] = zone.skip_unused_filaments;
         texture["nonlinear_offset_adjustment"] = zone.nonlinear_offset_adjustment;
         texture["modulation_mode"] = modulation_mode_name(zone.modulation_mode);
         texture["use_modulated_overhang_geometry_for_support"] = zone.use_modulated_overhang_geometry_for_support;
@@ -3114,6 +3116,17 @@ std::string TextureMappingManager::serialize_entries()
 void TextureMappingManager::load_entries(const std::string &serialized,
                                          const std::vector<std::string> &filament_colours)
 {
+    {
+        // Keep the per-layer needed filaments while the zones stay the same (Print::apply reloads them on every
+        // change); any change to the zones or filament colours starts a fresh table.
+        std::string signature = serialized;
+        for (const std::string &colour : filament_colours)
+            signature += "|" + colour;
+        if (!m_layer_needed || m_layer_needed->signature != signature) {
+            m_layer_needed = std::make_shared<LayerNeededTable>();
+            m_layer_needed->signature = std::move(signature);
+        }
+    }
     clear();
     refresh(filament_colours);
 
@@ -3220,6 +3233,7 @@ void TextureMappingManager::load_entries(const std::string &serialized,
         zone.seam_hiding = texture.value("hide_seams", false);
         zone.layer_order_dither = texture.value("layer_order_dither", false);
         zone.edge_protection = texture.value("edge_protection", false);
+        zone.skip_unused_filaments = texture.value("skip_unused_filaments", false);
         zone.nonlinear_offset_adjustment = texture.value("nonlinear_offset_adjustment", false);
         zone.use_modulated_overhang_geometry_for_support =
             texture.value("use_modulated_overhang_geometry_for_support",
@@ -3652,7 +3666,41 @@ TextureMappingZone *TextureMappingManager::zone_from_id(unsigned int zone_id)
 unsigned int TextureMappingManager::resolve_zone_component(unsigned int zone_id, size_t num_physical, int layer_index) const
 {
     const TextureMappingZone *zone = zone_from_id(zone_id);
-    return zone == nullptr ? zone_id : resolve_zone_component(*zone, num_physical, m_filament_colours, layer_index);
+    if (zone == nullptr)
+        return zone_id;
+    const unsigned int base = resolve_zone_component(*zone, num_physical, m_filament_colours, layer_index);
+    if (!zone->skip_unused_filaments || !m_layer_needed || layer_index < 0 || base == 0)
+        return base;
+    std::shared_lock<std::shared_mutex> lock(m_layer_needed->mutex);
+    const auto it = m_layer_needed->needed.find(zone_id);
+    if (it == m_layer_needed->needed.end() || size_t(layer_index) >= it->second.size())
+        return base;
+    const std::vector<unsigned int> &needed = it->second[size_t(layer_index)];
+    if (needed.empty() || std::find(needed.begin(), needed.end(), base) != needed.end())
+        return base;
+    // The cycle's filament isn't needed on this layer: take the next filament of the cycle that is.
+    for (int k = 1; k <= 128; ++k) {
+        const unsigned int next = resolve_zone_component(*zone, num_physical, m_filament_colours, layer_index + k);
+        if (std::find(needed.begin(), needed.end(), next) != needed.end())
+            return next;
+    }
+    return needed.front();
+}
+
+void TextureMappingManager::set_zone_layer_needed_components(unsigned int zone_id, std::vector<std::vector<unsigned int>> needed_per_layer)
+{
+    if (!m_layer_needed)
+        m_layer_needed = std::make_shared<LayerNeededTable>();
+    std::unique_lock<std::shared_mutex> lock(m_layer_needed->mutex);
+    m_layer_needed->needed[zone_id] = std::move(needed_per_layer);
+}
+
+void TextureMappingManager::clear_zone_layer_needed_components(unsigned int zone_id)
+{
+    if (!m_layer_needed)
+        return;
+    std::unique_lock<std::shared_mutex> lock(m_layer_needed->mutex);
+    m_layer_needed->needed.erase(zone_id);
 }
 
 size_t TextureMappingManager::total_filaments(size_t num_physical) const

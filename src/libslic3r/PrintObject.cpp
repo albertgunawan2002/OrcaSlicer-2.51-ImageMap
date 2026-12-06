@@ -29,6 +29,7 @@
 #include "Slicing.hpp"
 #include "Tesselate.hpp"
 #include "TextureMapping.hpp"
+#include "TextureMappingOffset.hpp"
 #include "TriangleMeshSlicer.hpp"
 #include "Utils.hpp"
 #include "Fill/FillAdaptive.hpp"
@@ -788,6 +789,74 @@ void PrintObject::make_perimeters()
     }
     m_typed_slices = false;
     anchor_bridges_in_neighbours(m_layers, [this]() { m_print->throw_if_canceled(); });
+
+    // Skip unused filaments: before the walls are moved, find which filaments each layer's texture actually uses, so
+    // the zone's layer cycle can leave the others out there. Only for a zone printed by this object alone (the table
+    // is keyed by layer number).
+    {
+        TextureMappingManager &texture_mgr = m_print->texture_mapping_manager();
+        std::set<unsigned int> skip_zones;
+        for (const PrintRegion &region : this->all_regions()) {
+            const int filament_id = region.config().outer_wall_filament_id.value;
+            const TextureMappingZone *zone = filament_id > 0 ? texture_mgr.zone_from_id(unsigned(filament_id)) : nullptr;
+            if (zone != nullptr && zone->enabled && !zone->deleted && zone->skip_unused_filaments &&
+                zone->uses_perimeter_path_modulation())
+                skip_zones.insert(unsigned(filament_id));
+        }
+        for (auto it = skip_zones.begin(); it != skip_zones.end();) {
+            bool shared = false;
+            for (const PrintObject *other : m_print->objects()) {
+                if (other == this)
+                    continue;
+                for (const PrintRegion &region : other->all_regions())
+                    if (unsigned(std::max(0, region.config().outer_wall_filament_id.value)) == *it)
+                        shared = true;
+            }
+            if (shared) {
+                texture_mgr.clear_zone_layer_needed_components(*it);
+                it = skip_zones.erase(it);
+            } else
+                ++it;
+        }
+        for (const unsigned int zone_id : skip_zones) {
+            const TextureMappingZone *zone = texture_mgr.zone_from_id(zone_id);
+            if (zone == nullptr)
+                continue;
+            // Build the contexts with the plain cycle.
+            texture_mgr.clear_zone_layer_needed_components(zone_id);
+            std::vector<std::vector<unsigned int>> needed(m_layers.size());
+            tbb::parallel_for(tbb::blocked_range<size_t>(0, m_layers.size()), [&](const tbb::blocked_range<size_t> &range) {
+                for (size_t i = range.begin(); i != range.end(); ++i) {
+                    const Layer *layer = m_layers[i];
+                    bool has_zone = false;
+                    for (const LayerRegion *layerm : layer->regions())
+                        if (unsigned(std::max(0, layerm->region().config().outer_wall_filament_id.value)) == zone_id && !layerm->slices.empty())
+                            has_zone = true;
+                    if (!has_zone)
+                        continue;
+                    const std::optional<TextureMappingOffsetContext> context =
+                        build_texture_mapping_offset_context_for_layer(*this, *layer, *zone, zone_id);
+                    if (!context || context->weight_field.empty())
+                        continue;
+                    const TextureMappingOffsetWeightField &field = context->weight_field;
+                    const size_t components = std::min(field.component_count, context->component_ids.size());
+                    const size_t samples = field.sample_x_mm.size();
+                    if (components == 0 || samples == 0)
+                        continue;
+                    std::vector<size_t> used(components, 0);
+                    for (size_t k = 0; k < samples; ++k)
+                        for (size_t c = 0; c < components; ++c)
+                            if (field.sample_component_weights[k * field.component_count + c] >= 0.2f)
+                                ++used[c];
+                    // A filament is needed when the texture asks for it on at least 2% of the layer's outline.
+                    for (size_t c = 0; c < components; ++c)
+                        if (double(used[c]) >= 0.02 * double(samples))
+                            needed[i].push_back(context->component_ids[c]);
+                }
+            });
+            texture_mgr.set_zone_layer_needed_components(zone_id, std::move(needed));
+        }
+    }
 
     size_t prepared_wall_layers = 0;
     for (auto layer_it = m_layers.rbegin(); layer_it != m_layers.rend(); ++layer_it) {

@@ -8,6 +8,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -191,6 +195,7 @@ struct TextureMappingZone
     static constexpr bool  DefaultSeamHiding = false;
     static constexpr bool  DefaultLayerOrderDither = false;
     static constexpr bool  DefaultEdgeProtection = false;
+    static constexpr bool  DefaultSkipUnusedFilaments = false;
     static constexpr bool  DefaultNonlinearOffsetAdjustment = false;
     static constexpr int   DefaultImageTextureModulationMode = int(ModulationLineWidth);
     static constexpr int   Default2DGradientModulationMode = int(ModulationPerimeterPath);
@@ -499,6 +504,8 @@ struct TextureMappingZone
     bool        layer_order_dither = DefaultLayerOrderDither;
     // Shrink the texture offset on thin features and at sharp convex corners (perimeter path modulation).
     bool        edge_protection = DefaultEdgeProtection;
+    // Leave a filament out of the layer cycle on layers where the texture barely uses it, to save tool changes.
+    bool        skip_unused_filaments = DefaultSkipUnusedFilaments;
     bool        nonlinear_offset_adjustment = DefaultNonlinearOffsetAdjustment;
     int         modulation_mode = DefaultModulationMode;
     bool        use_modulated_overhang_geometry_for_support = DefaultUseModulatedOverhangGeometryForSupport;
@@ -830,6 +837,7 @@ struct TextureMappingZone
         seam_hiding = DefaultSeamHiding;
         layer_order_dither = DefaultLayerOrderDither;
         edge_protection = DefaultEdgeProtection;
+        skip_unused_filaments = DefaultSkipUnusedFilaments;
         nonlinear_offset_adjustment = DefaultNonlinearOffsetAdjustment;
         use_modulated_overhang_geometry_for_support = DefaultUseModulatedOverhangGeometryForSupport;
         disable_v2_perimeter_path_modulation_smoothing = DefaultDisableV2PerimeterPathModulationSmoothing;
@@ -1102,6 +1110,10 @@ public:
     TextureMappingZone       *zone_from_id(unsigned int zone_id);
     bool is_texture_mapping_zone_id(unsigned int zone_id) const { return zone_from_id(zone_id) != nullptr; }
     unsigned int resolve_zone_component(unsigned int zone_id, size_t num_physical, int layer_index) const;
+    // Skip unused filaments: the filaments each layer of a zone needs (component ids), set while slicing. A layer whose
+    // cycle filament isn't among them prints the next needed filament of the cycle instead. Empty = no skipping.
+    void set_zone_layer_needed_components(unsigned int zone_id, std::vector<std::vector<unsigned int>> needed_per_layer);
+    void clear_zone_layer_needed_components(unsigned int zone_id);
 
     size_t total_filaments(size_t num_physical) const;
     std::vector<std::string> display_colors(size_t num_physical) const;
@@ -1154,6 +1166,12 @@ private:
     uint64_t normalize_stable_id(uint64_t stable_id);
 
     std::vector<TextureMappingZone> m_zones;
+    struct LayerNeededTable {
+        mutable std::shared_mutex                                         mutex;
+        std::map<unsigned int, std::vector<std::vector<unsigned int>>>    needed;
+        std::string                                                       signature;
+    };
+    std::shared_ptr<LayerNeededTable> m_layer_needed { std::make_shared<LayerNeededTable>() };
     uint64_t                        m_next_stable_id = 1;
     std::vector<std::string>        m_filament_colours;
 };

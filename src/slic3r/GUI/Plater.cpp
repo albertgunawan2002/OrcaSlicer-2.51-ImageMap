@@ -3218,6 +3218,12 @@ public:
             _L("Reduces the texture offset on thin features (fingers, ear rims, hair tips) and at sharp convex corners, "
                "where moving the wall leaves gaps, holes or blobs. Perimeter path modulation only."));
         experimental_box->Add(m_edge_protection_checkbox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
+        m_skip_unused_filaments_checkbox = new wxCheckBox(experimental_page, wxID_ANY, _L("Skip unused filaments"));
+        m_skip_unused_filaments_checkbox->SetValue(false);
+        m_skip_unused_filaments_checkbox->SetToolTip(
+            _L("On layers where the texture barely uses a filament (under 2% of the outline), leave it out of the layer "
+               "cycle, so plain areas such as hair or clothes need fewer tool changes. Only for a zone used by one object."));
+        experimental_box->Add(m_skip_unused_filaments_checkbox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
         m_nonlinear_offset_adjustment_checkbox = new wxCheckBox(experimental_page, wxID_ANY, _L("Non-linear offset adjustment"));
         m_nonlinear_offset_adjustment_checkbox->SetValue(nonlinear_offset_adjustment);
         m_nonlinear_offset_adjustment_checkbox->SetToolTip(
@@ -4210,6 +4216,8 @@ public:
     void set_layer_order_dither(bool value) { if (m_layer_order_dither_checkbox) m_layer_order_dither_checkbox->SetValue(value); }
     bool edge_protection() const { return m_edge_protection_checkbox && m_edge_protection_checkbox->GetValue(); }
     void set_edge_protection(bool value) { if (m_edge_protection_checkbox) m_edge_protection_checkbox->SetValue(value); }
+    bool skip_unused_filaments() const { return m_skip_unused_filaments_checkbox && m_skip_unused_filaments_checkbox->GetValue(); }
+    void set_skip_unused_filaments(bool value) { if (m_skip_unused_filaments_checkbox) m_skip_unused_filaments_checkbox->SetValue(value); }
     bool nonlinear_offset_adjustment() const { return m_nonlinear_offset_adjustment_checkbox && m_nonlinear_offset_adjustment_checkbox->GetValue(); }
     bool use_modulated_overhang_geometry_for_support() const
     {
@@ -6116,6 +6124,7 @@ private:
     wxCheckBox *m_seam_hiding_checkbox {nullptr};
     wxCheckBox *m_layer_order_dither_checkbox {nullptr};
     wxCheckBox *m_edge_protection_checkbox {nullptr};
+    wxCheckBox *m_skip_unused_filaments_checkbox {nullptr};
     wxCheckBox *m_nonlinear_offset_adjustment_checkbox {nullptr};
     wxSpinCtrl *m_filament_overhang_contrast_spin {nullptr};
     wxCheckBox *m_use_modulated_overhang_geometry_for_support_checkbox {nullptr};
@@ -13967,6 +13976,7 @@ void Sidebar::update_texture_mapping_panel(bool sync_manager)
                                                     p->m_texture_mapping_filament_strength_offsets_expanded);
             dlg.set_layer_order_dither(updated.layer_order_dither);
             dlg.set_edge_protection(updated.edge_protection);
+            dlg.set_skip_unused_filaments(updated.skip_unused_filaments);
             const int result = dlg.ShowModal();
             p->m_texture_mapping_advanced_options_tab = dlg.selected_options_tab();
             p->m_texture_mapping_filament_strength_offsets_expanded = dlg.strength_offsets_expanded();
@@ -13996,6 +14006,7 @@ void Sidebar::update_texture_mapping_panel(bool sync_manager)
             updated.seam_hiding = dlg.seam_hiding();
             updated.layer_order_dither = dlg.layer_order_dither();
             updated.edge_protection = dlg.edge_protection();
+            updated.skip_unused_filaments = dlg.skip_unused_filaments();
             updated.nonlinear_offset_adjustment = dlg.nonlinear_offset_adjustment();
             updated.modulation_mode = dlg.modulation_mode();
             updated.use_modulated_overhang_geometry_for_support = dlg.use_modulated_overhang_geometry_for_support();
