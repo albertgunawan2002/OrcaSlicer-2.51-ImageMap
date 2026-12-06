@@ -1326,6 +1326,8 @@ bool GLCanvas3D::LayersEditing::texture_detail_layer_height_profile(GLCanvas3D &
     const std::vector<int> object_ids = this->edited_object_ids();
     std::vector<std::vector<double>> profiles;
     bool any = false;
+    m_texture_detail_min_layer_height = std::numeric_limits<double>::max();
+    m_texture_detail_max_layer_height = 0.;
     for (int object_id : object_ids) {
         const ModelObject&      model_object       = *m_model->objects[object_id];
         const SlicingParameters slicing_parameters = this->slicing_parameters_of(model_object);
@@ -1335,8 +1337,12 @@ bool GLCanvas3D::LayersEditing::texture_detail_layer_height_profile(GLCanvas3D &
                 profile = texture_mapping_detail_layer_height_profile(*print_object, slicing_parameters, quality_factor);
                 break;
             }
-        if (profile.size() >= 4)
+        if (profile.size() >= 4) {
             any = true;
+            for (size_t k = 1; k < profile.size(); k += 2)
+                m_texture_detail_min_layer_height = std::min(m_texture_detail_min_layer_height, profile[k]);
+            m_texture_detail_max_layer_height = std::max(m_texture_detail_max_layer_height, slicing_parameters.layer_height);
+        }
         else
             // No texture data: keep the object's current profile.
             PrintObject::update_layer_height_profile(model_object, slicing_parameters, profile);
@@ -2931,6 +2937,16 @@ void GLCanvas3D::texture_detail_layer_height_profile(float quality_factor)
             _u8L("Texture detail layer height needs a slice of an object with a texture mapping zone. Slice once, then try again."));
         return;
     }
+    // Say what it did, so an unchanged bar isn't a mystery.
+    const double thinnest = m_layers_editing.texture_detail_min_layer_height();
+    const double preset   = m_layers_editing.texture_detail_max_layer_height();
+    if (thinnest + 1e-4 >= preset)
+        wxGetApp().plater()->get_notification_manager()->push_notification(
+            _u8L("Texture detail: no part of the texture changes fast enough to need thinner layers. "
+                 "Move the Quality / Speed slider toward Quality and try again."));
+    else
+        wxGetApp().plater()->get_notification_manager()->push_notification(
+            (boost::format(_u8L("Texture detail: thinnest layer %1$.3f mm, preset %2$.3f mm.")) % thinnest % preset).str());
     m_layers_editing.state = LayersEditing::Completed;
     m_dirty = true;
 }

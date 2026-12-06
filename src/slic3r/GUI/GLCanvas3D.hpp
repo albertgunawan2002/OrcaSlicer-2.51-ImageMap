@@ -285,6 +285,8 @@ class GLCanvas3D
         Vec3d                       m_shrinkage_compensation{ Vec3d::Ones() };
 
         mutable float               m_adaptive_quality{ 0.5f };
+        double                      m_texture_detail_min_layer_height{ 0. };
+        double                      m_texture_detail_max_layer_height{ 0. };
         mutable HeightProfileSmoothingParams m_smooth_params;
 
         static float                s_overlay_window_width;
@@ -403,6 +405,8 @@ class GLCanvas3D
         void adaptive_layer_height_profile(GLCanvas3D& canvas, float quality_factor);
         // Returns false when no edited object has sliced texture zone layers to work from.
         bool texture_detail_layer_height_profile(GLCanvas3D& canvas, const Print* print, float quality_factor);
+        double texture_detail_min_layer_height() const { return m_texture_detail_min_layer_height; }
+        double texture_detail_max_layer_height() const { return m_texture_detail_max_layer_height; }
         void smooth_layer_height_profile(GLCanvas3D& canvas, const HeightProfileSmoothingParams& smoothing_params);
 
         static float get_cursor_z_relative(const GLCanvas3D& canvas);

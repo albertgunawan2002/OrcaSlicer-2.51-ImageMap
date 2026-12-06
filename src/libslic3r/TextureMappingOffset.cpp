@@ -4031,22 +4031,27 @@ std::vector<double> texture_mapping_detail_layer_height_profile(const PrintObjec
         const double dz = fields[i + 1].z - fields[i].z;
         if (dz <= EPSILON)
             continue;
-        double sum = 0., weight = 0.;
+        // The colour change at each surface point. A face is a small part of a head's outline, so the average would
+        // drown its detail in the plain areas: take the strong end (97th percentile) instead.
+        std::vector<double> changes;
         const size_t count = a.sample_x_mm.size();
         const size_t stride = std::max<size_t>(1, count / 4000);
+        changes.reserve(count / stride + 1);
         for (size_t k = 0; k < count; k += stride) {
-            const std::optional<std::array<float, 3>> rgb_b = sample_weight_field_rgb(b, a.sample_x_mm[k], a.sample_y_mm[k], false);
+            const std::optional<std::array<float, 3>> rgb_b = sample_weight_field_rgb(b, a.sample_x_mm[k], a.sample_y_mm[k], true);
             if (!rgb_b)
                 continue;
             const double dr = double(a.sample_r[k]) - (*rgb_b)[0];
             const double dg = double(a.sample_g[k]) - (*rgb_b)[1];
             const double db = double(a.sample_b[k]) - (*rgb_b)[2];
-            const double w  = std::max(1e-3, double(a.sample_weight[k]));
-            sum    += w * std::sqrt((dr * dr + dg * dg + db * db) / 3.);
-            weight += w;
+            const double change = std::sqrt((dr * dr + dg * dg + db * db) / 3.);
+            if (std::isfinite(change))
+                changes.push_back(change);
         }
-        if (weight > 0.) {
-            density[i] = (sum / weight) / dz;
+        if (changes.size() >= 8) {
+            const size_t nth = std::min(changes.size() - 1, size_t(0.97 * double(changes.size())));
+            std::nth_element(changes.begin(), changes.begin() + nth, changes.end());
+            density[i] = changes[nth] / dz;
             any = true;
         }
     }
