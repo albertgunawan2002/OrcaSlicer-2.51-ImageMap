@@ -189,6 +189,7 @@ struct TextureMappingZone
     static constexpr bool  DefaultForceSequentialFilaments = false;
     static constexpr bool  DefaultReduceOuterSurfaceTexture = false;
     static constexpr bool  DefaultSeamHiding = false;
+    static constexpr bool  DefaultLayerOrderDither = false;
     static constexpr bool  DefaultNonlinearOffsetAdjustment = false;
     static constexpr int   DefaultImageTextureModulationMode = int(ModulationLineWidth);
     static constexpr int   Default2DGradientModulationMode = int(ModulationPerimeterPath);
@@ -492,6 +493,9 @@ struct TextureMappingZone
     bool        force_sequential_filaments = DefaultForceSequentialFilaments;
     bool        reduce_outer_surface_texture = DefaultReduceOuterSurfaceTexture;
     bool        seam_hiding = DefaultSeamHiding;
+    // Vary the order in which the filaments take turns from one cycle of layers to the next, to break up the regular
+    // horizontal banding of mixed-colour sublayers. Each filament still prints once per cycle.
+    bool        layer_order_dither = DefaultLayerOrderDither;
     bool        nonlinear_offset_adjustment = DefaultNonlinearOffsetAdjustment;
     int         modulation_mode = DefaultModulationMode;
     bool        use_modulated_overhang_geometry_for_support = DefaultUseModulatedOverhangGeometryForSupport;
@@ -821,6 +825,7 @@ struct TextureMappingZone
         force_sequential_filaments = DefaultForceSequentialFilaments;
         reduce_outer_surface_texture = DefaultReduceOuterSurfaceTexture;
         seam_hiding = DefaultSeamHiding;
+        layer_order_dither = DefaultLayerOrderDither;
         nonlinear_offset_adjustment = DefaultNonlinearOffsetAdjustment;
         use_modulated_overhang_geometry_for_support = DefaultUseModulatedOverhangGeometryForSupport;
         disable_v2_perimeter_path_modulation_smoothing = DefaultDisableV2PerimeterPathModulationSmoothing;

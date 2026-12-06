@@ -8775,9 +8775,9 @@ struct LayerWallTrees
 
 static const LayerWallTrees &layer_wall_trees_for_gcode(const Layer &layer, int slot)
 {
-    // Slot 0: the layer being exported, 1: the layer below, 2: the layer above.
-    static thread_local LayerWallTrees caches[3];
-    LayerWallTrees &cache = caches[std::clamp(slot, 0, 2)];
+    // Slot 0: the layer being exported, 1: the layer below, 2: the layer above, 3: the last layer of the same filament.
+    static thread_local LayerWallTrees caches[4];
+    LayerWallTrees &cache = caches[std::clamp(slot, 0, 3)];
     const size_t signature = layer_outline_signature_for_gcode(layer);
     if (cache.layer != &layer || cache.print_z != layer.print_z || cache.signature != signature) {
         cache.layer     = &layer;
@@ -8794,8 +8794,62 @@ static const LayerWallTrees &layer_wall_trees_for_gcode(const Layer &layer, int 
 }
 
 // Flow factor (>= 1) for the wall point wall_point (a segment midpoint of the current layer's external wall).
+// Per-segment factor in [0, 1] that fades the protruding-colour flow boost out around sharp corners, where extra
+// plastic bulges instead of filling a step. Turn angles are measured over about one line width either side, so the
+// small zigzags of a modulated wall don't count as corners.
+static std::vector<double> corner_guard_factors_for_gcode(const Polyline &polyline, double width_mm)
+{
+    const Points &pts = polyline.points;
+    std::vector<double> factors(pts.size() > 1 ? pts.size() - 1 : 0, 1.0);
+    if (pts.size() < 3 || width_mm <= 0.)
+        return factors;
+    std::vector<double> arc(pts.size(), 0.);
+    for (size_t i = 1; i < pts.size(); ++i)
+        arc[i] = arc[i - 1] + unscale<double>((pts[i] - pts[i - 1]).cast<double>().norm());
+    const double window_mm = std::max(0.2, width_mm);
+    const double reach_mm  = 1.5 * width_mm;
+    struct Corner { double arc_mm; double sharpness; };
+    std::vector<Corner> corners;
+    size_t back = 0, fwd = 0;
+    for (size_t i = 1; i + 1 < pts.size(); ++i) {
+        while (back + 1 < i && arc[i] - arc[back + 1] >= window_mm)
+            ++back;
+        fwd = std::max(fwd, i + 1);
+        while (fwd + 1 < pts.size() && arc[fwd] - arc[i] < window_mm)
+            ++fwd;
+        const Vec2d d1 = (pts[i] - pts[back]).cast<double>();
+        const Vec2d d2 = (pts[fwd] - pts[i]).cast<double>();
+        const double n1 = d1.norm(), n2 = d2.norm();
+        if (n1 < EPSILON || n2 < EPSILON)
+            continue;
+        const double cos_turn = std::clamp(d1.dot(d2) / (n1 * n2), -1., 1.);
+        const double turn_deg = std::acos(cos_turn) * 180. / PI;
+        // Gentle bends keep the full boost; from 35 degrees the boost fades, gone at 95 degrees and sharper.
+        const double sharpness = std::clamp((turn_deg - 35.) / 60., 0., 1.);
+        if (sharpness > 0.)
+            corners.push_back({ arc[i], sharpness });
+    }
+    if (corners.empty())
+        return factors;
+    for (size_t s = 0; s < factors.size(); ++s) {
+        const double mid = 0.5 * (arc[s] + arc[s + 1]);
+        double factor = 1.;
+        for (const Corner &c : corners) {
+            const double d = std::abs(mid - c.arc_mm);
+            if (d >= reach_mm)
+                continue;
+            factor = std::min(factor, 1. - c.sharpness * (1. - d / reach_mm));
+        }
+        factors[s] = std::clamp(factor, 0., 1.);
+    }
+    return factors;
+}
+
+// compare_layer: the layer whose wall this one is compared with (the last layer printed with the same filament,
+// or the layer below); lower_layer: the layer directly below, used for the overhang guard.
 static double v2_protrusion_flow_scale_for_gcode(const Layer &layer,
                                                  const Layer &lower_layer,
+                                                 const Layer &compare_layer,
                                                  const Point &wall_point,
                                                  double       outward_x,
                                                  double       outward_y,
@@ -8808,23 +8862,26 @@ static double v2_protrusion_flow_scale_for_gcode(const Layer &layer,
     const LayerWallTrees &lower = layer_wall_trees_for_gcode(lower_layer, 1);
     if (lower.walls.get_lines().empty())
         return 1.0;
+    const LayerWallTrees &cmp = &compare_layer == &lower_layer ? lower : layer_wall_trees_for_gcode(compare_layer, 3);
+    if (cmp.walls.get_lines().empty())
+        return 1.0;
 
-    // The matching wall of the layer below (centreline to centreline; both use the same width).
-    const auto [dist_scaled, line_idx, closest] = lower.walls.distance_from_lines_extra<false>(wall_point);
+    // The matching wall of the compared layer (centreline to centreline; both use the same width).
+    const auto [dist_scaled, line_idx, closest] = cmp.walls.distance_from_lines_extra<false>(wall_point);
     if (!std::isfinite(dist_scaled) || line_idx == size_t(-1))
         return 1.0;
-    // No wall of the layer below near this one: a new feature, not a colour step.
-    if (dist_scaled * SCALING_FACTOR > 2.0 * double(width_mm))
+    // No wall of that layer near this one: a new feature, not a colour step.
+    if (dist_scaled * SCALING_FACTOR > 2.5 * double(width_mm))
         return 1.0;
     const LayerWallTrees &current = layer_wall_trees_for_gcode(layer, 0);
     double protrusion_mm = 0.0;
-    if (!current.outline.get_lines().empty() && !lower.outline.get_lines().empty()) {
+    if (!current.outline.get_lines().empty() && !cmp.outline.get_lines().empty()) {
         // Only the step the colour makes counts. Each wall is inset from its own layer's real (unmodulated) outline by
         // the colour offset; a sloped surface moves the outline and the wall together, so comparing the insets cancels
         // the slope, while the plain wall-to-wall distance would boost every layer of a slope (e.g. a closing roof).
         const Point closest_point(coord_t(std::llround(closest.x())), coord_t(std::llround(closest.y())));
         const double inset_here_mm  = unscale<double>(current.outline.distance_from_lines<false>(wall_point));
-        const double inset_below_mm = unscale<double>(lower.outline.distance_from_lines<false>(closest_point));
+        const double inset_below_mm = unscale<double>(cmp.outline.distance_from_lines<false>(closest_point));
         protrusion_mm = inset_below_mm - inset_here_mm;
     } else {
         protrusion_mm =
@@ -16127,6 +16184,24 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
             (v2_zone_id > 0 && v2_texture_mgr.is_texture_mapping_zone_id(v2_zone_id)) ? v2_texture_mgr.zone_from_id(v2_zone_id) : nullptr;
         if (v2_zone != nullptr && v2_zone->enabled && !v2_zone->deleted && v2_zone->uses_perimeter_path_modulation_v2()) {
             const Layer &v2_lower_layer = *m_layer->lower_layer;
+            // Compare with the last layer printed with the same filament. With mixed-colour sublayers the filaments
+            // take turns layer by layer, and the layer directly below is a different colour at a different offset,
+            // which would boost every layer of the cycle instead of only the real texture steps.
+            const Layer *v2_compare_layer = &v2_lower_layer;
+            {
+                const size_t       v2_num_physical = m_config.filament_colour.values.size();
+                const int          v2_layer_index  = int(m_layer->id());
+                const unsigned int v2_component    = v2_num_physical > 0 ?
+                    v2_texture_mgr.resolve_zone_component(v2_zone_id, v2_num_physical, v2_layer_index) : 0;
+                const Layer *candidate = &v2_lower_layer;
+                for (int k = 1; v2_component != 0 && candidate != nullptr && k <= 8 && v2_layer_index - k >= 0; ++k) {
+                    if (v2_texture_mgr.resolve_zone_component(v2_zone_id, v2_num_physical, v2_layer_index - k) == v2_component) {
+                        v2_compare_layer = candidate;
+                        break;
+                    }
+                    candidate = candidate->lower_layer;
+                }
+            }
             const Point  v2_object_center = m_layer->object()->bounding_box().center();
             const float  v2_strength_pct = float(m_config.texture_mapping_protrusion_flow_boost.value);
             const float  v2_max_pct = float(m_config.texture_mapping_protrusion_flow_boost_max.value);
@@ -16134,7 +16209,11 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
             std::vector<OuterWallGradientSegmentMod> v2_mods;
             v2_mods.reserve(path_polyline_2d.points.size() - 1);
             bool v2_any_boost = false;
+            const std::vector<double> v2_corner_factors = corner_guard_factors_for_gcode(path_polyline_2d, double(v2_width_mm));
+            size_t v2_segment_idx = 0;
             for (const Line &line : path_polyline_2d.lines()) {
+                const double corner_factor = v2_segment_idx < v2_corner_factors.size() ? v2_corner_factors[v2_segment_idx] : 1.0;
+                ++v2_segment_idx;
                 OuterWallGradientSegmentMod mod;
                 const double dx  = double(line.b.x()) - double(line.a.x());
                 const double dy  = double(line.b.y()) - double(line.a.y());
@@ -16150,10 +16229,11 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
                                                                    mid_x - double(v2_object_center.x()),
                                                                    mid_y - double(v2_object_center.y()),
                                                                    outward_x, outward_y);
-                    const double scale = v2_protrusion_flow_scale_for_gcode(*m_layer, v2_lower_layer, mid_point, outward_x, outward_y,
-                                                                            v2_width_mm, v2_strength_pct, v2_max_pct);
+                    const double scale = corner_factor <= 0. ? 1.0 :
+                        v2_protrusion_flow_scale_for_gcode(*m_layer, v2_lower_layer, *v2_compare_layer, mid_point, outward_x, outward_y,
+                                                           v2_width_mm, v2_strength_pct, v2_max_pct);
                     if (std::isfinite(scale) && scale > 0.)
-                        mod.flow_scale = scale;
+                        mod.flow_scale = 1.0 + (scale - 1.0) * corner_factor;
                     if (std::abs(mod.flow_scale - 1.0) > 1e-6)
                         v2_any_boost = true;
                 }
