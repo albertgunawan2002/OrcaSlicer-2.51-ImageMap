@@ -3212,6 +3212,12 @@ public:
                "regular horizontal stripes. Each filament still prints once per cycle, so colours and tool changes stay "
                "the same. Needs at least three filaments in the zone."));
         experimental_box->Add(m_layer_order_dither_checkbox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
+        m_edge_protection_checkbox = new wxCheckBox(experimental_page, wxID_ANY, _L("Edge protection"));
+        m_edge_protection_checkbox->SetValue(false);
+        m_edge_protection_checkbox->SetToolTip(
+            _L("Reduces the texture offset on thin features (fingers, ear rims, hair tips) and at sharp convex corners, "
+               "where moving the wall leaves gaps, holes or blobs. Perimeter path modulation only."));
+        experimental_box->Add(m_edge_protection_checkbox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
         m_nonlinear_offset_adjustment_checkbox = new wxCheckBox(experimental_page, wxID_ANY, _L("Non-linear offset adjustment"));
         m_nonlinear_offset_adjustment_checkbox->SetValue(nonlinear_offset_adjustment);
         m_nonlinear_offset_adjustment_checkbox->SetToolTip(
@@ -4202,6 +4208,8 @@ public:
     bool seam_hiding() const { return m_seam_hiding_checkbox && m_seam_hiding_checkbox->GetValue(); }
     bool layer_order_dither() const { return m_layer_order_dither_checkbox && m_layer_order_dither_checkbox->GetValue(); }
     void set_layer_order_dither(bool value) { if (m_layer_order_dither_checkbox) m_layer_order_dither_checkbox->SetValue(value); }
+    bool edge_protection() const { return m_edge_protection_checkbox && m_edge_protection_checkbox->GetValue(); }
+    void set_edge_protection(bool value) { if (m_edge_protection_checkbox) m_edge_protection_checkbox->SetValue(value); }
     bool nonlinear_offset_adjustment() const { return m_nonlinear_offset_adjustment_checkbox && m_nonlinear_offset_adjustment_checkbox->GetValue(); }
     bool use_modulated_overhang_geometry_for_support() const
     {
@@ -6107,6 +6115,7 @@ private:
     wxCheckBox *m_reduce_outer_surface_texture_checkbox {nullptr};
     wxCheckBox *m_seam_hiding_checkbox {nullptr};
     wxCheckBox *m_layer_order_dither_checkbox {nullptr};
+    wxCheckBox *m_edge_protection_checkbox {nullptr};
     wxCheckBox *m_nonlinear_offset_adjustment_checkbox {nullptr};
     wxSpinCtrl *m_filament_overhang_contrast_spin {nullptr};
     wxCheckBox *m_use_modulated_overhang_geometry_for_support_checkbox {nullptr};
@@ -13957,6 +13966,7 @@ void Sidebar::update_texture_mapping_panel(bool sync_manager)
                                                     p->m_texture_mapping_advanced_options_tab,
                                                     p->m_texture_mapping_filament_strength_offsets_expanded);
             dlg.set_layer_order_dither(updated.layer_order_dither);
+            dlg.set_edge_protection(updated.edge_protection);
             const int result = dlg.ShowModal();
             p->m_texture_mapping_advanced_options_tab = dlg.selected_options_tab();
             p->m_texture_mapping_filament_strength_offsets_expanded = dlg.strength_offsets_expanded();
@@ -13985,6 +13995,7 @@ void Sidebar::update_texture_mapping_panel(bool sync_manager)
             updated.reduce_outer_surface_texture = dlg.reduce_outer_surface_texture();
             updated.seam_hiding = dlg.seam_hiding();
             updated.layer_order_dither = dlg.layer_order_dither();
+            updated.edge_protection = dlg.edge_protection();
             updated.nonlinear_offset_adjustment = dlg.nonlinear_offset_adjustment();
             updated.modulation_mode = dlg.modulation_mode();
             updated.use_modulated_overhang_geometry_for_support = dlg.use_modulated_overhang_geometry_for_support();
@@ -15863,6 +15874,7 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
         view3D_canvas->Bind(EVT_GLCANVAS_COLLAPSE_SIDEBAR, [this](SimpleEvent&) { this->q->collapse_sidebar(!this->q->is_sidebar_collapsed());  });
         view3D_canvas->Bind(EVT_GLCANVAS_RESET_LAYER_HEIGHT_PROFILE, [this](SimpleEvent&) { this->view3D->get_canvas3d()->reset_layer_height_profile(); });
         view3D_canvas->Bind(EVT_GLCANVAS_ADAPTIVE_LAYER_HEIGHT_PROFILE, [this](Event<float>& evt) { this->view3D->get_canvas3d()->adaptive_layer_height_profile(evt.data); });
+        view3D_canvas->Bind(EVT_GLCANVAS_TEXTURE_DETAIL_LAYER_HEIGHT_PROFILE, [this](Event<float>& evt) { this->view3D->get_canvas3d()->texture_detail_layer_height_profile(evt.data); });
         view3D_canvas->Bind(EVT_GLCANVAS_SMOOTH_LAYER_HEIGHT_PROFILE, [this](HeightProfileSmoothEvent& evt) { this->view3D->get_canvas3d()->smooth_layer_height_profile(evt.data); });
         view3D_canvas->Bind(EVT_GLCANVAS_RELOAD_FROM_DISK, [this](SimpleEvent&) { this->reload_all_from_disk(); });
 

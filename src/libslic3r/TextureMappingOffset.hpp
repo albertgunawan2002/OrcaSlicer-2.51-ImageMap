@@ -19,6 +19,7 @@ namespace Slic3r {
 
 class Layer;
 class PrintObject;
+struct SlicingParameters;
 
 enum class TextureMappingRawSurfaceUsage {
     Side,
@@ -168,6 +169,12 @@ float texture_mapping_offset_surface_inset_mm(const TextureMappingOffsetContext 
                                               double                             inward_y,
                                               float                              surface_u_mm = std::numeric_limits<float>::quiet_NaN(),
                                               float                              surface_v_mm = std::numeric_limits<float>::quiet_NaN());
+
+// Variable layer height from the texture detail of the last slice (see the .cpp). Empty when the object has no
+// sliced texture zone layers.
+std::vector<double> texture_mapping_detail_layer_height_profile(const PrintObject &print_object,
+                                                                const SlicingParameters &slicing_params,
+                                                                float quality_factor);
 
 } // namespace Slic3r
 

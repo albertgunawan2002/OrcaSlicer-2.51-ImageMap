@@ -1,3 +1,4 @@
+#include "AABBTreeLines.hpp"
 #include "Flow.hpp"
 #include "Config.hpp"
 #include "ExPolygon.hpp"
@@ -2522,12 +2523,91 @@ static Polygon perimeter_texture_moved_polygon_from_samples(const std::vector<Pe
     return polygon;
 }
 
+// Edge protection: shrink the texture offset where moving the wall does more harm than good. On thin features
+// (fingers, ear rims, hair tips) a full offset eats most of the cross-section and leaves gaps or holes, and at sharp
+// convex corners it rounds the corner off or leaves blobs. Thickness is measured inward from each sample; corners are
+// found from the turn of the boundary over about 0.6 mm, so the texture's own small wiggles don't count.
+static void perimeter_texture_apply_edge_protection(std::vector<PerimeterPathBoundarySample> &samples,
+                                                    const AABBTreeLines::LinesDistancer<Line> &boundary,
+                                                    float                                     max_inset_mm)
+{
+    const size_t n = samples.size();
+    if (n < 3 || max_inset_mm <= 0.f || boundary.get_lines().empty())
+        return;
+    const double m = std::max(0.05, double(max_inset_mm));
+    // Thin features: no offset below 1.5x the maximum offset of thickness, full offset from 4.5x.
+    const double thin_zero_mm = 1.5 * m;
+    const double thin_full_mm = 4.5 * m;
+    std::vector<double> factor(n, 1.0);
+    for (size_t i = 0; i < n; ++i) {
+        const PerimeterPathBoundarySample &smp = samples[i];
+        double best = 0.;
+        double prev = -1.;
+        for (double t = 0.05; t <= thin_full_mm; t += 0.05) {
+            const Point p(coord_t(std::llround(double(smp.point.x()) + smp.inward_x * scale_(t))),
+                          coord_t(std::llround(double(smp.point.y()) + smp.inward_y * scale_(t))));
+            const double d = unscale<double>(boundary.distance_from_lines<false>(p));
+            if (!std::isfinite(d))
+                break;
+            best = std::max(best, d);
+            if (d + 0.01 < prev)
+                break; // past the middle of the feature
+            prev = d;
+        }
+        const double thickness = 2. * best;
+        factor[i] = std::clamp((thickness - thin_zero_mm) / (thin_full_mm - thin_zero_mm), 0., 1.);
+    }
+    // Sharp convex corners.
+    std::vector<double> arc(n + 1, 0.);
+    for (size_t i = 0; i < n; ++i)
+        arc[i + 1] = arc[i] + unscale<double>((samples[(i + 1) % n].point - samples[i].point).cast<double>().norm());
+    const double perimeter = arc[n];
+    if (perimeter > EPSILON) {
+        const double window = 0.6, reach = 1.0;
+        auto at_arc = [&](double a) -> const Point & {
+            a = std::fmod(std::fmod(a, perimeter) + perimeter, perimeter);
+            const size_t idx = size_t(std::upper_bound(arc.begin(), arc.end(), a) - arc.begin()) - 1;
+            return samples[std::min(idx, n - 1)].point;
+        };
+        struct Corner { double arc; double sharpness; };
+        std::vector<Corner> corners;
+        for (size_t i = 0; i < n; ++i) {
+            const Vec2d p  = samples[i].point.cast<double>();
+            const Vec2d d1 = p - at_arc(arc[i] - window).cast<double>();
+            const Vec2d d2 = at_arc(arc[i] + window).cast<double>() - p;
+            const double n1 = d1.norm(), n2 = d2.norm();
+            if (n1 < EPSILON || n2 < EPSILON)
+                continue;
+            const Vec2d turn = d2 / n2 - d1 / n1;
+            // Convex for the solid when the boundary turns toward the material (the inward side).
+            if (turn.x() * samples[i].inward_x + turn.y() * samples[i].inward_y <= 0.)
+                continue;
+            const double angle = std::acos(std::clamp(d1.dot(d2) / (n1 * n2), -1., 1.)) * 180. / PI;
+            const double sharpness = std::clamp((angle - 40.) / 70., 0., 1.);
+            if (sharpness > 0.)
+                corners.push_back({ arc[i], sharpness });
+        }
+        if (!corners.empty()) {
+            for (size_t i = 0; i < n; ++i)
+                for (const Corner &c : corners) {
+                    double d = std::abs(arc[i] - c.arc);
+                    d = std::min(d, perimeter - d);
+                    if (d < reach)
+                        factor[i] = std::min(factor[i], 1. - c.sharpness * (1. - d / reach));
+                }
+        }
+    }
+    for (size_t i = 0; i < n; ++i)
+        samples[i].inset_mm *= float(std::clamp(factor[i], 0., 1.));
+}
+
 static ExPolygons perimeter_texture_modulated_expolygon(const ExPolygon &source,
                                                         const TextureMappingOffsetContext &context,
                                                         bool disable_smoothing,
                                                         const ExPolygons *top_visible_recolor_mask,
                                                         const PerimeterTextureTopVisibleRecolorThresholds *top_visible_recolor_thresholds,
-                                                        bool &ok)
+                                                        bool &ok,
+                                                        bool edge_protection = false)
 {
     ok = false;
     if (source.empty() || source.contour.points.size() < 3)
@@ -2545,7 +2625,7 @@ static ExPolygons perimeter_texture_modulated_expolygon(const ExPolygon &source,
     const std::vector<ExPolygons> erode_ladder =
         perimeter_texture_build_erode_ladder(source, context.max_width_delta_mm, erode_step_mm);
 
-    const std::vector<PerimeterPathBoundarySample> contour_samples =
+    std::vector<PerimeterPathBoundarySample> contour_samples =
         perimeter_texture_sample_polygon_boundary(source.contour,
                                                   context,
                                                   source,
@@ -2556,6 +2636,12 @@ static ExPolygons perimeter_texture_modulated_expolygon(const ExPolygon &source,
                                                   top_visible_recolor_thresholds);
     if (contour_samples.size() < 3)
         return {};
+    std::optional<AABBTreeLines::LinesDistancer<Line>> edge_boundary;
+    if (edge_protection) {
+        edge_boundary.emplace(to_lines(source));
+        perimeter_texture_apply_edge_protection(contour_samples,
+                                                *edge_boundary, context.max_width_delta_mm);
+    }
 
     bool has_meaningful_inset = false;
     for (const PerimeterPathBoundarySample &sample : contour_samples) {
@@ -2577,6 +2663,8 @@ static ExPolygons perimeter_texture_modulated_expolygon(const ExPolygon &source,
                                                                             top_visible_recolor_thresholds));
         if (hole_samples.back().size() < 3)
             return {};
+        if (edge_boundary)
+            perimeter_texture_apply_edge_protection(hole_samples.back(), *edge_boundary, context.max_width_delta_mm);
         for (const PerimeterPathBoundarySample &sample : hole_samples.back()) {
             if (sample.inset_mm > 0.002f) {
                 has_meaningful_inset = true;
@@ -2675,7 +2763,8 @@ static SurfaceCollection perimeter_path_modulated_surfaces(const LayerRegion    
                                                   disable_smoothing,
                                                   top_visible_recolor_mask,
                                                   top_visible_recolor_thresholds,
-                                                  ok);
+                                                  ok,
+                                                  zone.edge_protection);
         if (ok && !modulated.empty())
             out.append(std::move(modulated), surface);
         else

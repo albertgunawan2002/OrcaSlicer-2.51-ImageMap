@@ -2482,6 +2482,7 @@ bool TextureMappingZone::operator==(const TextureMappingZone &rhs) const
            reduce_outer_surface_texture == rhs.reduce_outer_surface_texture &&
            seam_hiding == rhs.seam_hiding &&
            layer_order_dither == rhs.layer_order_dither &&
+           edge_protection == rhs.edge_protection &&
            nonlinear_offset_adjustment == rhs.nonlinear_offset_adjustment &&
            modulation_mode == rhs.modulation_mode &&
            use_modulated_overhang_geometry_for_support == rhs.use_modulated_overhang_geometry_for_support &&
@@ -2926,6 +2927,7 @@ std::string TextureMappingManager::serialize_entries()
         texture["reduce_outer_surface_texture"] = false;
         texture["hide_seams"] = zone.seam_hiding;
         texture["layer_order_dither"] = zone.layer_order_dither;
+        texture["edge_protection"] = zone.edge_protection;
         texture["nonlinear_offset_adjustment"] = zone.nonlinear_offset_adjustment;
         texture["modulation_mode"] = modulation_mode_name(zone.modulation_mode);
         texture["use_modulated_overhang_geometry_for_support"] = zone.use_modulated_overhang_geometry_for_support;
@@ -3217,6 +3219,7 @@ void TextureMappingManager::load_entries(const std::string &serialized,
         zone.reduce_outer_surface_texture = false;
         zone.seam_hiding = texture.value("hide_seams", false);
         zone.layer_order_dither = texture.value("layer_order_dither", false);
+        zone.edge_protection = texture.value("edge_protection", false);
         zone.nonlinear_offset_adjustment = texture.value("nonlinear_offset_adjustment", false);
         zone.use_modulated_overhang_geometry_for_support =
             texture.value("use_modulated_overhang_geometry_for_support",

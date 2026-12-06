@@ -140,6 +140,7 @@
 #include <wx/fontutil.h>
 // Print now includes tbb, and tbb includes Windows. This breaks compilation of wxWidgets if included before wx.
 #include "libslic3r/Print.hpp"
+#include "libslic3r/TextureMappingOffset.hpp"
 #include "libslic3r/SLAPrint.hpp"
 
 #include "wxExtensions.hpp"
@@ -487,6 +488,13 @@ void GLCanvas3D::LayersEditing::render_variable_layer_height_dialog(GLCanvas3D& 
     input_align = std::max(input_align, ImGui::GetCursorPosX());
     ImGui::SetCursorPosX(input_align);
     ImGui::BBLDragFloat("##adaptive_input", &m_adaptive_quality, 0.05f, 0.0f, 0.0f, "%.2f");
+
+    if (imgui.button(_L("Texture detail")))
+        wxPostEvent((wxEvtHandler*)canvas.get_wxglcanvas(), Event<float>(EVT_GLCANVAS_TEXTURE_DETAIL_LAYER_HEIGHT_PROFILE, m_adaptive_quality));
+    if (ImGui::IsItemHovered())
+        imgui.tooltip(_L("Thin layers where the texture has fine detail or strong contrast, the preset layer height elsewhere. "
+                         "Uses the last slice, so slice once first. The Quality / Speed slider above sets how fine it goes."),
+                      imgui.scaled(20.0f));
 
     if (imgui.button(_L_CONTEXT("Smooth", "Mesh action")))
         wxPostEvent((wxEvtHandler*)canvas.get_wxglcanvas(), HeightProfileSmoothEvent(EVT_GLCANVAS_SMOOTH_LAYER_HEIGHT_PROFILE, m_smooth_params));
@@ -1310,6 +1318,36 @@ void GLCanvas3D::LayersEditing::adaptive_layer_height_profile(GLCanvas3D & canva
     this->set_profiles(canvas, object_ids, profiles);
 }
 
+bool GLCanvas3D::LayersEditing::texture_detail_layer_height_profile(GLCanvas3D & canvas, const Print* print, float quality_factor)
+{
+    if (print == nullptr)
+        return false;
+    this->update_slicing_parameters();
+    const std::vector<int> object_ids = this->edited_object_ids();
+    std::vector<std::vector<double>> profiles;
+    bool any = false;
+    for (int object_id : object_ids) {
+        const ModelObject&      model_object       = *m_model->objects[object_id];
+        const SlicingParameters slicing_parameters = this->slicing_parameters_of(model_object);
+        std::vector<double> profile;
+        for (const PrintObject* print_object : print->objects())
+            if (print_object->model_object() == &model_object && print_object->is_step_done(posSlice)) {
+                profile = texture_mapping_detail_layer_height_profile(*print_object, slicing_parameters, quality_factor);
+                break;
+            }
+        if (profile.size() >= 4)
+            any = true;
+        else
+            // No texture data: keep the object's current profile.
+            PrintObject::update_layer_height_profile(model_object, slicing_parameters, profile);
+        profiles.emplace_back(std::move(profile));
+    }
+    if (!any)
+        return false;
+    this->set_profiles(canvas, object_ids, profiles);
+    return true;
+}
+
 void GLCanvas3D::LayersEditing::smooth_layer_height_profile(GLCanvas3D & canvas, const HeightProfileSmoothingParams & smoothing_params)
 {
     this->update_slicing_parameters();
@@ -2089,6 +2127,7 @@ wxDEFINE_EVENT(EVT_GLCANVAS_UPDATE, SimpleEvent);
 wxDEFINE_EVENT(EVT_CUSTOMEVT_TICKSCHANGED, wxCommandEvent);
 wxDEFINE_EVENT(EVT_GLCANVAS_RESET_LAYER_HEIGHT_PROFILE, SimpleEvent);
 wxDEFINE_EVENT(EVT_GLCANVAS_ADAPTIVE_LAYER_HEIGHT_PROFILE, Event<float>);
+wxDEFINE_EVENT(EVT_GLCANVAS_TEXTURE_DETAIL_LAYER_HEIGHT_PROFILE, Event<float>);
 wxDEFINE_EVENT(EVT_GLCANVAS_SMOOTH_LAYER_HEIGHT_PROFILE, HeightProfileSmoothEvent);
 wxDEFINE_EVENT(EVT_GLCANVAS_PRINTABLE, SimpleEvent);
 
@@ -2880,6 +2919,18 @@ void GLCanvas3D::adaptive_layer_height_profile(float quality_factor)
 {
     wxGetApp().plater()->take_snapshot("Variable layer height - Adaptive");
     m_layers_editing.adaptive_layer_height_profile(*this, quality_factor);
+    m_layers_editing.state = LayersEditing::Completed;
+    m_dirty = true;
+}
+
+void GLCanvas3D::texture_detail_layer_height_profile(float quality_factor)
+{
+    wxGetApp().plater()->take_snapshot("Variable layer height - Texture detail");
+    if (!m_layers_editing.texture_detail_layer_height_profile(*this, fff_print(), quality_factor)) {
+        wxGetApp().plater()->get_notification_manager()->push_notification(
+            _u8L("Texture detail layer height needs a slice of an object with a texture mapping zone. Slice once, then try again."));
+        return;
+    }
     m_layers_editing.state = LayersEditing::Completed;
     m_dirty = true;
 }

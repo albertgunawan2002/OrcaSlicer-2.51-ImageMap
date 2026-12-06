@@ -12,6 +12,7 @@
 #include "Layer.hpp"
 #include "Model.hpp"
 #include "Print.hpp"
+#include "Slicing.hpp"
 #include "TriangleMesh.hpp"
 
 #include <algorithm>
@@ -3979,6 +3980,128 @@ float texture_mapping_offset_surface_inset_mm(const TextureMappingOffsetContext 
                                                      context.nonlinear_offset_adjustment,
                                                      context.layer_height_mm,
                                                      stair_step_mm);
+}
+
+
+// Texture-aware variable layer height. Uses the layers of the last slice: for every pair of neighbouring layers it
+// measures how much the texture colour changes from one to the next at the same place on the surface, and turns that
+// into a layer height so each layer steps the colour by about the same small amount. Fine detail and strong contrast
+// (eyes, lips, lettering) get thin layers; plain areas keep the preset layer height.
+std::vector<double> texture_mapping_detail_layer_height_profile(const PrintObject &print_object,
+                                                                const SlicingParameters &slicing_params,
+                                                                float quality_factor)
+{
+    std::vector<double> profile;
+    const auto layers = print_object.layers();
+    if (layers.size() < 3)
+        return profile;
+    const Print *print = print_object.print();
+    if (print == nullptr)
+        return profile;
+    const TextureMappingManager &texture_mgr = print->texture_mapping_manager();
+
+    // Colour field of each layer from its texture zone, if any.
+    struct LayerField { double z = 0.; std::optional<TextureMappingOffsetContext> context; };
+    std::vector<LayerField> fields(layers.size());
+    for (size_t i = 0; i < layers.size(); ++i) {
+        const Layer *layer = layers[i];
+        fields[i].z = layer->slice_z;
+        for (const LayerRegion *layerm : layer->regions()) {
+            const int filament_id = layerm->region().config().outer_wall_filament_id.value;
+            if (filament_id <= 0 || !texture_mgr.is_texture_mapping_zone_id(unsigned(filament_id)))
+                continue;
+            const TextureMappingZone *zone = texture_mgr.zone_from_id(unsigned(filament_id));
+            if (zone == nullptr || !zone->enabled || zone->deleted)
+                continue;
+            fields[i].context = build_texture_mapping_offset_context_for_layer(print_object, *layer, *zone, unsigned(filament_id));
+            if (fields[i].context && !fields[i].context->weight_field.empty())
+                break;
+            fields[i].context.reset();
+        }
+    }
+
+    // Colour change per mm of height between neighbouring layers.
+    std::vector<double> density(layers.size(), 0.);
+    bool any = false;
+    for (size_t i = 0; i + 1 < layers.size(); ++i) {
+        if (!fields[i].context || !fields[i + 1].context)
+            continue;
+        const TextureMappingOffsetWeightField &a = fields[i].context->weight_field;
+        const TextureMappingOffsetWeightField &b = fields[i + 1].context->weight_field;
+        const double dz = fields[i + 1].z - fields[i].z;
+        if (dz <= EPSILON)
+            continue;
+        double sum = 0., weight = 0.;
+        const size_t count = a.sample_x_mm.size();
+        const size_t stride = std::max<size_t>(1, count / 4000);
+        for (size_t k = 0; k < count; k += stride) {
+            const std::optional<std::array<float, 3>> rgb_b = sample_weight_field_rgb(b, a.sample_x_mm[k], a.sample_y_mm[k], false);
+            if (!rgb_b)
+                continue;
+            const double dr = double(a.sample_r[k]) - (*rgb_b)[0];
+            const double dg = double(a.sample_g[k]) - (*rgb_b)[1];
+            const double db = double(a.sample_b[k]) - (*rgb_b)[2];
+            const double w  = std::max(1e-3, double(a.sample_weight[k]));
+            sum    += w * std::sqrt((dr * dr + dg * dg + db * db) / 3.);
+            weight += w;
+        }
+        if (weight > 0.) {
+            density[i] = (sum / weight) / dz;
+            any = true;
+        }
+    }
+    if (!any)
+        return profile;
+
+    // Spread each layer's detail over about +-0.4 mm, so a detail gets thin layers a little before it starts.
+    std::vector<double> spread(layers.size(), 0.);
+    for (size_t i = 0; i < layers.size(); ++i)
+        for (size_t j = 0; j < layers.size(); ++j)
+            if (std::abs(fields[j].z - fields[i].z) <= 0.4)
+                spread[i] = std::max(spread[i], density[j]);
+    auto density_at = [&](double z) {
+        size_t best = 0;
+        double best_d = std::numeric_limits<double>::max();
+        for (size_t i = 0; i < fields.size(); ++i) {
+            const double d = std::abs(fields[i].z - z);
+            if (d < best_d) { best_d = d; best = i; }
+        }
+        return spread[best];
+    };
+
+    const double h_max = std::max(slicing_params.min_layer_height, slicing_params.layer_height);
+    const double h_min = std::min(h_max, std::max(slicing_params.min_layer_height, 0.5 * slicing_params.layer_height));
+    // Colour step allowed per layer: small toward Quality, larger toward Speed.
+    const double tau = 0.06 + 0.19 * std::clamp(double(quality_factor), 0., 1.);
+
+    profile.push_back(0.0);
+    profile.push_back(slicing_params.first_object_layer_height);
+    if (slicing_params.first_object_layer_height_fixed()) {
+        profile.push_back(slicing_params.first_object_layer_height);
+        profile.push_back(slicing_params.first_object_layer_height);
+    }
+    double print_z = slicing_params.first_object_layer_height;
+    const double top = slicing_params.object_print_z_uncompensated_height();
+    while (print_z + EPSILON < top) {
+        const double d = density_at(print_z + 0.5 * h_max);
+        double height = d > EPSILON ? std::clamp(tau / d, h_min, h_max) : h_max;
+        // Change the layer height gradually.
+        const double last = profile.back();
+        if (height > last + 0.02)
+            height = last + 0.02;
+        else if (height < last - 0.02)
+            height = last - 0.02;
+        height = std::clamp(height, h_min, h_max);
+        profile.push_back(print_z);
+        profile.push_back(height);
+        print_z += height;
+    }
+    const double z_gap = top - *(profile.end() - 2);
+    if (z_gap > 0.0) {
+        profile.push_back(top);
+        profile.push_back(std::clamp(z_gap, slicing_params.min_layer_height, slicing_params.max_layer_height));
+    }
+    return profile;
 }
 
 } // namespace Slic3r
