@@ -1399,16 +1399,35 @@ static bool canonicalize_texture_mapping_config(PresetBundle &bundle, bool sync_
     const std::string serialized = texture_mapping_config_string(project_config, &print_config, "texture_mapping_definitions");
     bundle.texture_mapping_zones.load_entries(serialized, color_opt->values);
     const std::string canonical = bundle.texture_mapping_zones.serialize_entries();
+    // The process preset keeps its saved text when it means the same zones, so re-serializing alone never marks the
+    // preset as modified (the phantom "Texture mapping zones: 1 zone(s) -> 1 zone(s)" on close).
+    const Preset &saved_print = bundle.prints.get_selected_preset();
+    auto saved_text_if_same = [&saved_print](const char *key, const std::string &canonical_text, auto &&reserialize) {
+        const ConfigOptionString *saved = saved_print.config.option<ConfigOptionString>(key);
+        if (saved == nullptr || saved->value.empty() || saved->value == canonical_text)
+            return canonical_text;
+        return reserialize(saved->value) == canonical_text ? saved->value : canonical_text;
+    };
+    const std::string preset_zones = saved_text_if_same("texture_mapping_definitions", canonical, [&color_opt](const std::string &text) {
+        TextureMappingManager probe;
+        probe.load_entries(text, color_opt->values);
+        return probe.serialize_entries();
+    });
     changed |= set_texture_mapping_config_string(project_config, "texture_mapping_definitions", canonical);
-    changed |= set_texture_mapping_config_string(print_config, "texture_mapping_definitions", canonical);
+    changed |= set_texture_mapping_config_string(print_config, "texture_mapping_definitions", preset_zones);
     if (sync_model)
         sync_current_model_texture_mapping_definitions(canonical);
 
     const std::string global_serialized = texture_mapping_config_string(project_config, &print_config, "texture_mapping_global_settings");
     bundle.texture_mapping_global_settings.load(global_serialized);
     const std::string global_canonical = bundle.texture_mapping_global_settings.serialize();
+    const std::string preset_global = saved_text_if_same("texture_mapping_global_settings", global_canonical, [&bundle](const std::string &text) {
+        auto probe = bundle.texture_mapping_global_settings;
+        probe.load(text);
+        return probe.serialize();
+    });
     changed |= set_texture_mapping_config_string(project_config, "texture_mapping_global_settings", global_canonical);
-    changed |= set_texture_mapping_config_string(print_config, "texture_mapping_global_settings", global_canonical);
+    changed |= set_texture_mapping_config_string(print_config, "texture_mapping_global_settings", preset_global);
 
     return changed;
 }

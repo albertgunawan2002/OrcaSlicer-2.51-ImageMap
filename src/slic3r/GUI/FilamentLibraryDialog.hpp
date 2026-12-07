@@ -8,7 +8,8 @@
 #include "libslic3r/TextureMapping.hpp"
 
 class wxDataViewListCtrl;
-class wxChoice;
+class wxBitmapButton;
+class wxBoxSizer;
 class wxDataViewEvent;
 
 namespace Slic3r {
@@ -34,7 +35,7 @@ public:
 
 private:
     void rebuild_list();
-    void rebuild_slot_choice();
+    void rebuild_slot_buttons();
     int  selected_row() const;
     bool edit_entry(FilamentLibraryEntry &entry, const wxString &title);
     void persist();
@@ -43,13 +44,15 @@ private:
     void on_edit();
     void on_delete();
     void on_add_from_slots();
-    void on_use_in_slot();
+    void on_use_in_slot(size_t slot);
     void on_suggest();
     void on_value_changed(wxDataViewEvent &evt);
 
     std::vector<FilamentLibraryEntry> m_entries;
     wxDataViewListCtrl               *m_list { nullptr };
-    wxChoice                         *m_slot_choice { nullptr };
+    wxBoxSizer                       *m_slot_sizer { nullptr };
+    std::vector<wxBitmapButton *>     m_slot_buttons;
+    size_t                            m_last_slot { 0 };
     bool                              m_updating { false };
 };
 

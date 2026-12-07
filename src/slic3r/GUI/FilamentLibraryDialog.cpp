@@ -7,6 +7,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <sstream>
 
 #include <boost/filesystem.hpp>
@@ -16,6 +17,8 @@
 #include <Eigen/Dense>
 
 #include <wx/bitmap.h>
+#include <wx/bmpbuttn.h>
+#include <wx/graphics.h>
 #include <wx/button.h>
 #include <wx/checkbox.h>
 #include <wx/choice.h>
@@ -96,6 +99,46 @@ wxBitmap swatch_bitmap(const std::string &hex, int size)
     dc.SetPen(wxPen(wxColour(128, 128, 128)));
     dc.SetBrush(*wxTRANSPARENT_BRUSH);
     dc.DrawRectangle(0, 0, size, size);
+    dc.SelectObject(wxNullBitmap);
+    return bmp;
+}
+
+// A toolhead nozzle outline (heater block, neck, tip) with the slot's colour in the block and its tool name on it.
+wxBitmap nozzle_bitmap(wxWindow *window, const std::string &hex, const wxString &label)
+{
+    const int w = window->FromDIP(44), h = window->FromDIP(58);
+    wxBitmap   bmp(w, h);
+    wxMemoryDC dc(bmp);
+    dc.SetBackground(wxBrush(window->GetBackgroundColour()));
+    dc.Clear();
+    std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+    if (gc) {
+        const double  s = window->FromDIP(10) / 10.0;
+        const wxColour fill(hex);
+        const wxColour outline(170, 170, 170);
+        gc->SetPen(wxPen(outline, std::max(1, window->FromDIP(2))));
+        // tip and neck first, so the block's outline sits on top
+        wxGraphicsPath tip = gc->CreatePath();
+        tip.MoveToPoint(13 * s, 37 * s);
+        tip.AddLineToPoint(31 * s, 37 * s);
+        tip.AddLineToPoint(24 * s, 52 * s);
+        tip.AddLineToPoint(20 * s, 52 * s);
+        tip.CloseSubpath();
+        gc->SetBrush(wxBrush(wxColour(90, 90, 90)));
+        gc->FillPath(tip);
+        gc->StrokePath(tip);
+        gc->DrawRectangle(17 * s, 31 * s, 10 * s, 6 * s);
+        gc->SetBrush(wxBrush(fill));
+        gc->DrawRoundedRectangle(4 * s, 3 * s, 36 * s, 28 * s, 4 * s);
+        const double luminance = 0.299 * fill.Red() + 0.587 * fill.Green() + 0.114 * fill.Blue();
+        wxFont font = window->GetFont().Bold();
+        font.SetPointSize(font.GetPointSize() + 1);
+        gc->SetFont(font, luminance > 140. ? *wxBLACK : *wxWHITE);
+        double tw = 0., th = 0.;
+        gc->GetTextExtent(label, &tw, &th);
+        gc->DrawText(label, (4 + 18) * s - tw / 2., (3 + 14) * s - th / 2.);
+    }
+    gc.reset();
     dc.SelectObject(wxNullBitmap);
     return bmp;
 }
@@ -463,12 +506,9 @@ FilamentLibraryDialog::FilamentLibraryDialog(wxWindow *parent)
     root->Add(edit_row, 0, wxEXPAND | wxALL, gap);
 
     auto *use_row = new wxBoxSizer(wxHORIZONTAL);
-    use_row->Add(new wxStaticText(this, wxID_ANY, _L("Put the selected filament in")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap / 2);
-    m_slot_choice = new wxChoice(this, wxID_ANY);
-    use_row->Add(m_slot_choice, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap / 2);
-    auto *use_btn = new wxButton(this, wxID_ANY, _L("Apply"));
-    use_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { on_use_in_slot(); });
-    use_row->Add(use_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
+    use_row->Add(new wxStaticText(this, wxID_ANY, _L("Put the selected filament in:")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
+    m_slot_sizer = new wxBoxSizer(wxHORIZONTAL);
+    use_row->Add(m_slot_sizer, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
     use_row->AddStretchSpacer();
     auto *suggest_btn = new wxButton(this, wxID_ANY, _L("Suggest best set..."));
     suggest_btn->SetToolTip(_L("Looks at the model's texture colours and ranks which of your in-stock filaments, one per slot, "
@@ -481,9 +521,9 @@ FilamentLibraryDialog::FilamentLibraryDialog(wxWindow *parent)
     Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { EndModal(wxID_CLOSE); }, wxID_CLOSE);
 
     rebuild_list();
-    rebuild_slot_choice();
-    SetSizerAndFit(root);
     wxGetApp().UpdateDlgDarkUI(this);
+    rebuild_slot_buttons(); // after the dark theme, so the nozzles are drawn on the final background
+    SetSizerAndFit(root);
     CenterOnParent();
 }
 
@@ -508,15 +548,26 @@ void FilamentLibraryDialog::rebuild_list()
     m_updating = false;
 }
 
-void FilamentLibraryDialog::rebuild_slot_choice()
+void FilamentLibraryDialog::rebuild_slot_buttons()
 {
-    const int previous = m_slot_choice->GetSelection();
-    m_slot_choice->Clear();
     const std::vector<std::string> colours = project_slot_colours();
-    for (size_t i = 0; i < colours.size(); ++i)
-        m_slot_choice->Append(wxString::Format(_L("Slot %d"), int(i + 1)) + " (" + wxString::FromUTF8(colours[i]) + ")");
-    if (!colours.empty())
-        m_slot_choice->SetSelection(previous >= 0 && previous < int(colours.size()) ? previous : 0);
+    if (m_slot_buttons.size() != colours.size()) {
+        m_slot_sizer->Clear(true);
+        m_slot_buttons.clear();
+        for (size_t i = 0; i < colours.size(); ++i) {
+            auto *btn = new wxBitmapButton(this, wxID_ANY, wxBitmap(), wxDefaultPosition, wxDefaultSize, wxBORDER_NONE | wxBU_EXACTFIT);
+            btn->Bind(wxEVT_BUTTON, [this, i](wxCommandEvent &) { on_use_in_slot(i); });
+            m_slot_sizer->Add(btn, 0, wxRIGHT, FromDIP(4));
+            m_slot_buttons.push_back(btn);
+        }
+    }
+    for (size_t i = 0; i < m_slot_buttons.size(); ++i) {
+        // TRN %d is the tool number on the printer, counted from 0 (T0, T1, ...).
+        const wxString tool = wxString::Format(_L("T%d"), int(i));
+        m_slot_buttons[i]->SetBitmap(nozzle_bitmap(this, colours[i], tool));
+        m_slot_buttons[i]->SetToolTip(wxString::Format(_L("Put the selected filament in %s (now %s)"), tool, wxString::FromUTF8(colours[i])));
+    }
+    Layout();
 }
 
 int FilamentLibraryDialog::selected_row() const
@@ -574,10 +625,9 @@ bool FilamentLibraryDialog::edit_entry(FilamentLibraryEntry &entry, const wxStri
 void FilamentLibraryDialog::on_add()
 {
     FilamentLibraryEntry entry;
-    const int slot = m_slot_choice->GetSelection();
     const std::vector<std::string> colours = project_slot_colours();
-    if (slot >= 0 && size_t(slot) < colours.size())
-        entry.color = filament_library_normalize_color(colours[size_t(slot)]);
+    if (m_last_slot < colours.size())
+        entry.color = filament_library_normalize_color(colours[m_last_slot]);
     if (!edit_entry(entry, _L("Add filament")))
         return;
     m_entries.push_back(entry);
@@ -630,15 +680,18 @@ void FilamentLibraryDialog::on_add_from_slots()
     rebuild_list();
 }
 
-void FilamentLibraryDialog::on_use_in_slot()
+void FilamentLibraryDialog::on_use_in_slot(size_t slot)
 {
-    const int row  = selected_row();
-    const int slot = m_slot_choice->GetSelection();
-    if (row < 0 || size_t(row) >= m_entries.size() || slot < 0)
+    const int row = selected_row();
+    if (row < 0 || size_t(row) >= m_entries.size()) {
+        wxMessageBox(_L("Select a filament in the list first, then click the nozzle to put it in."), _L("My filaments"),
+                     wxOK | wxICON_INFORMATION, this);
         return;
-    apply_colour_to_slot(size_t(slot), m_entries[size_t(row)].color);
+    }
+    m_last_slot = slot;
+    apply_colour_to_slot(slot, m_entries[size_t(row)].color);
     refresh_sidebar_after_colour_change();
-    rebuild_slot_choice();
+    rebuild_slot_buttons();
 }
 
 void FilamentLibraryDialog::on_value_changed(wxDataViewEvent &evt)
@@ -675,7 +728,7 @@ void FilamentLibraryDialog::on_suggest()
     auto *list = new wxDataViewListCtrl(&dlg, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(520), FromDIP(200)));
     list->AppendTextColumn(_L("Error"), wxDATAVIEW_CELL_INERT, FromDIP(60));
     for (size_t i = 0; i < set_size; ++i)
-        list->AppendIconTextColumn(wxString::Format(_L("Slot %d"), int(i + 1)), wxDATAVIEW_CELL_INERT, FromDIP(115));
+        list->AppendIconTextColumn(wxString::Format(_L("T%d"), int(i)), wxDATAVIEW_CELL_INERT, FromDIP(115));
     const int swatch = FromDIP(14);
 
     // Keep a filament in the slot that already has its colour; fill the other slots in order.
@@ -744,7 +797,7 @@ void FilamentLibraryDialog::on_suggest()
             filament_library_normalize_color(slot_colours[slot]) != m_entries[ordered[size_t(row)][slot]].color)
             apply_colour_to_slot(slot, m_entries[ordered[size_t(row)][slot]].color);
     refresh_sidebar_after_colour_change();
-    rebuild_slot_choice();
+    rebuild_slot_buttons();
 }
 
 } // namespace GUI
