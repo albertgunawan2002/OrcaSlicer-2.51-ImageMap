@@ -2555,7 +2555,8 @@ static void perimeter_texture_apply_edge_protection(std::vector<PerimeterPathBou
             prev = d;
         }
         const double thickness = 2. * best;
-        factor[i] = std::clamp((thickness - thin_zero_mm) / (thin_full_mm - thin_zero_mm), 0., 1.);
+        const double u = std::clamp((thickness - thin_zero_mm) / (thin_full_mm - thin_zero_mm), 0., 1.);
+        factor[i] = u * u * (3. - 2. * u); // smooth start and end, no visible step
     }
     // Sharp convex corners.
     std::vector<double> arc(n + 1, 0.);
@@ -2563,7 +2564,9 @@ static void perimeter_texture_apply_edge_protection(std::vector<PerimeterPathBou
         arc[i + 1] = arc[i] + unscale<double>((samples[(i + 1) % n].point - samples[i].point).cast<double>().norm());
     const double perimeter = arc[n];
     if (perimeter > EPSILON) {
-        const double window = 0.6, reach = 1.0;
+        // Only real corners (more than ~70 degrees of turn), faded over 2.5 mm with a smooth curve, and never below
+        // half the offset: the corner stays crisp but the colour carries on through it instead of breaking.
+        const double window = 0.6, reach = 2.5, corner_floor = 0.5;
         auto at_arc = [&](double a) -> const Point & {
             a = std::fmod(std::fmod(a, perimeter) + perimeter, perimeter);
             const size_t idx = size_t(std::upper_bound(arc.begin(), arc.end(), a) - arc.begin()) - 1;
@@ -2583,7 +2586,7 @@ static void perimeter_texture_apply_edge_protection(std::vector<PerimeterPathBou
             if (turn.x() * samples[i].inward_x + turn.y() * samples[i].inward_y <= 0.)
                 continue;
             const double angle = std::acos(std::clamp(d1.dot(d2) / (n1 * n2), -1., 1.)) * 180. / PI;
-            const double sharpness = std::clamp((angle - 40.) / 70., 0., 1.);
+            const double sharpness = std::clamp((angle - 70.) / 60., 0., 1.);
             if (sharpness > 0.)
                 corners.push_back({ arc[i], sharpness });
         }
@@ -2592,8 +2595,11 @@ static void perimeter_texture_apply_edge_protection(std::vector<PerimeterPathBou
                 for (const Corner &c : corners) {
                     double d = std::abs(arc[i] - c.arc);
                     d = std::min(d, perimeter - d);
-                    if (d < reach)
-                        factor[i] = std::min(factor[i], 1. - c.sharpness * (1. - d / reach));
+                    if (d < reach) {
+                        const double u    = 1. - d / reach;
+                        const double fall = u * u * (3. - 2. * u);
+                        factor[i] = std::min(factor[i], 1. - (1. - corner_floor) * c.sharpness * fall);
+                    }
                 }
         }
     }
