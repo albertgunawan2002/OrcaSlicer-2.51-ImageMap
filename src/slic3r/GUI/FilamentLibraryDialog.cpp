@@ -342,8 +342,9 @@ bool save_filament_library(const std::vector<FilamentLibraryEntry> &entries)
         preset->save(parent != nullptr ? const_cast<DynamicPrintConfig *>(&parent->config) : nullptr);
         const bool synced_before = !preset->setting_id.empty();
         filaments.unlock();
+        // Keep the server's last known time: the cloud rejects an update whose base time it doesn't know.
         filaments.set_sync_info_and_save(preset->name, preset->setting_id, synced_before ? "update" : "create",
-                                         static_cast<long long>(std::time(nullptr)), user_id);
+                                         synced_before ? preset->updated_time : 0, user_id);
     } else {
         // Base it on a system filament so only the notes and the hiding condition differ from its parent.
         const Preset *parent = filaments.get_preset_base(filaments.get_selected_preset());
@@ -371,7 +372,7 @@ bool save_filament_library(const std::vector<FilamentLibraryEntry> &entries)
         if (Preset *created = library_preset(filaments)) {
             if (const Preset *p = filaments.find_preset(parent_name, false))
                 created->base_id = p->setting_id;
-            filaments.set_sync_info_and_save(created->name, std::string(), "create", static_cast<long long>(std::time(nullptr)), user_id);
+            filaments.set_sync_info_and_save(created->name, std::string(), "create", 0, user_id);
         }
     }
     wxGetApp().request_user_presets_push();
@@ -387,19 +388,26 @@ bool sync_filament_library_to_project()
     const std::string current = bundle->project_config.has("filament_transmission_distances") ?
                                     bundle->project_config.opt_string("filament_transmission_distances") :
                                     std::string();
-    try {
-        if (!current.empty()) {
-            nlohmann::json old = nlohmann::json::parse(current);
-            if (old.is_object())
-                merged = std::move(old);
+    // Keep only real "#RRGGBB" -> TD pairs, so a damaged value in an older project cannot linger.
+    auto merge_from = [&merged](const std::string &text) {
+        if (text.empty())
+            return;
+        try {
+            const nlohmann::json parsed = nlohmann::json::parse(text);
+            if (!parsed.is_object())
+                return;
+            for (auto it = parsed.begin(); it != parsed.end(); ++it) {
+                const std::string key = it.key();
+                if (key.size() != 7 || key[0] != '#' || !it.value().is_number() || !(it.value().get<double>() > 0.))
+                    continue;
+                merged[filament_library_normalize_color(key)] = it.value().get<double>();
+            }
+        } catch (const std::exception &e) {
+            BOOST_LOG_TRIVIAL(warning) << "My filaments: ignoring a TD map that does not parse: " << e.what();
         }
-    } catch (...) {}
-    const std::string from_library = filament_library_td_map_json(load_filament_library());
-    try {
-        if (!from_library.empty())
-            for (auto &[key, value] : nlohmann::json::parse(from_library).items())
-                merged[key] = value;
-    } catch (...) {}
+    };
+    merge_from(current);                                                   // what the project had
+    merge_from(filament_library_td_map_json(load_filament_library()));    // the library wins
     const std::string value = merged.empty() ? std::string() : merged.dump();
     if (value == current)
         return false;

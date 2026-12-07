@@ -2971,7 +2971,24 @@ public:
             spin->SetToolTip(_L("0 = use the filament's TD from My Filaments (matched by slot colour). Any other value "
                                 "overrides it for this zone."));
             row->Add(spin, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap / 2);
-            row->Add(new wxStaticText(filament_page, wxID_ANY, _L("mm")), 0, wxALIGN_CENTER_VERTICAL);
+            row->Add(new wxStaticText(filament_page, wxID_ANY, _L("mm")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap);
+            // Show which TD a 0 really means: the filament's own from My Filaments, or none.
+            auto *library_hint = new wxStaticText(filament_page, wxID_ANY, wxEmptyString);
+            const unsigned int physical_id = component_ids[i];
+            auto update_hint = [spin, library_hint, physical_id]() {
+                if (spin->GetValue() > 0.0) {
+                    library_hint->SetLabel(_L("this zone's own TD"));
+                    return;
+                }
+                const float library_td = filament_library_slot_td(physical_id);
+                library_hint->SetLabel(library_td > 0.f ?
+                    wxString::Format(_L("uses %.2f mm from My Filaments"), library_td) :
+                    _L("no TD for this colour in My Filaments: estimated"));
+            };
+            update_hint();
+            spin->Bind(wxEVT_SPINCTRLDOUBLE, [update_hint](wxSpinDoubleEvent &evt) { update_hint(); evt.Skip(); });
+            spin->Bind(wxEVT_TEXT, [update_hint](wxCommandEvent &evt) { update_hint(); evt.Skip(); });
+            row->Add(library_hint, 1, wxALIGN_CENTER_VERTICAL);
             m_transmission_distance_spins.emplace_back(spin);
             td_box->Add(row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, gap);
         }
@@ -9318,7 +9335,7 @@ Sidebar::Sidebar(Plater *parent)
         add_texture_map_action();
     });
 
-    p->m_btn_filament_library = new Button(p->m_panel_texture_mapping_title, _L("My Filaments"));
+    p->m_btn_filament_library = new Button(p->m_panel_texture_mapping_title, _L("Filaments"));
     p->m_btn_filament_library->SetStyle(ButtonStyle::Regular, ButtonType::Compact);
     p->m_btn_filament_library->SetToolTip(_L("Your filaments with their colours and TD values: put one in a slot, mark what's "
                                               "in stock, or get the best set suggested for this model."));
@@ -19590,10 +19607,13 @@ unsigned int Plater::priv::update_background_process(bool force_validation, bool
         // Set the device filament info before Print::apply: it compares the payload and invalidates the
         // grouping steps when the AMS material inventory changed, so apply must see it in the same pass.
         background_process.fff_print()->set_extruder_filament_info(get_extruder_filament_info());
+        sync_filament_library_to_project();
         invalidated = background_process.apply(this->model, preset_bundle->full_config(false, f_maps, f_volume_maps));
     }
-    else
+    else {
+        sync_filament_library_to_project();
         invalidated = background_process.apply(this->model, preset_bundle->full_config(false));
+    }
 
     if ((invalidated == Print::APPLY_STATUS_CHANGED) || (invalidated == Print::APPLY_STATUS_INVALIDATED))
         // BBS: add only gcode mode
@@ -31241,10 +31261,13 @@ void Plater::apply_background_progress()
         if (f_volume_maps.empty()) {
             f_volume_maps = preset_bundle->get_default_nozzle_volume_types_for_filaments(f_maps);
         }
+        sync_filament_library_to_project();
         invalidated = p->background_process.apply(this->model(), preset_bundle->full_config(false, f_maps, f_volume_maps));
     }
-    else
+    else {
+        sync_filament_library_to_project();
         invalidated = p->background_process.apply(this->model(), preset_bundle->full_config(false));
+    }
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: plate %2%, after apply, invalidated= %3%, previous result_valid %4% ") % __LINE__ % plate_index % invalidated % result_valid;
     if (invalidated & PrintBase::APPLY_STATUS_INVALIDATED)
@@ -31290,6 +31313,7 @@ int Plater::select_plate(int plate_index, bool need_slice)
             if (f_volume_maps.empty()) {
                 f_volume_maps = preset_bundle->get_default_nozzle_volume_types_for_filaments(f_maps);
             }
+            sync_filament_library_to_project();
             invalidated = p->background_process.apply(this->model(), preset_bundle->full_config(false, f_maps, f_volume_maps));
         }
         else
