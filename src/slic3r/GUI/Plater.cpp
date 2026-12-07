@@ -3206,13 +3206,6 @@ public:
         m_seam_hiding_checkbox = new wxCheckBox(experimental_page, wxID_ANY, _L("Seam Hiding"));
         m_seam_hiding_checkbox->SetValue(seam_hiding);
         experimental_box->Add(m_seam_hiding_checkbox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
-        m_layer_order_dither_checkbox = new wxCheckBox(experimental_page, wxID_ANY, _L("Dither layer order"));
-        m_layer_order_dither_checkbox->SetValue(false);
-        m_layer_order_dither_checkbox->SetToolTip(
-            _L("Varies the order in which the filaments take turns from one cycle of layers to the next, to break up "
-               "regular horizontal stripes. Each filament still prints once per cycle, so colours and tool changes stay "
-               "the same. Needs at least three filaments in the zone."));
-        experimental_box->Add(m_layer_order_dither_checkbox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
         m_edge_protection_checkbox = new wxCheckBox(experimental_page, wxID_ANY, _L("Edge protection"));
         m_edge_protection_checkbox->SetValue(false);
         m_edge_protection_checkbox->SetToolTip(
@@ -4213,8 +4206,6 @@ public:
     bool preview_simulate_top_surface_lod() const { return m_preview_top_surface_lod_checkbox != nullptr && m_preview_top_surface_lod_checkbox->GetValue(); }
     bool reduce_outer_surface_texture() const { return false; }
     bool seam_hiding() const { return m_seam_hiding_checkbox && m_seam_hiding_checkbox->GetValue(); }
-    bool layer_order_dither() const { return m_layer_order_dither_checkbox && m_layer_order_dither_checkbox->GetValue(); }
-    void set_layer_order_dither(bool value) { if (m_layer_order_dither_checkbox) m_layer_order_dither_checkbox->SetValue(value); }
     bool edge_protection() const { return m_edge_protection_checkbox && m_edge_protection_checkbox->GetValue(); }
     void set_edge_protection(bool value) { if (m_edge_protection_checkbox) m_edge_protection_checkbox->SetValue(value); }
     bool skip_unused_filaments() const { return m_skip_unused_filaments_checkbox && m_skip_unused_filaments_checkbox->GetValue(); }
@@ -6124,7 +6115,6 @@ private:
     wxCheckBox *m_preview_top_surface_lod_checkbox {nullptr};
     wxCheckBox *m_reduce_outer_surface_texture_checkbox {nullptr};
     wxCheckBox *m_seam_hiding_checkbox {nullptr};
-    wxCheckBox *m_layer_order_dither_checkbox {nullptr};
     wxCheckBox *m_edge_protection_checkbox {nullptr};
     wxCheckBox *m_skip_unused_filaments_checkbox {nullptr};
     wxCheckBox *m_nonlinear_offset_adjustment_checkbox {nullptr};
@@ -13976,7 +13966,6 @@ void Sidebar::update_texture_mapping_panel(bool sync_manager)
                                                     wxGetApp().model().texture_mapping_prime_tower_image_back,
                                                     p->m_texture_mapping_advanced_options_tab,
                                                     p->m_texture_mapping_filament_strength_offsets_expanded);
-            dlg.set_layer_order_dither(updated.layer_order_dither);
             dlg.set_edge_protection(updated.edge_protection);
             dlg.set_skip_unused_filaments(updated.skip_unused_filaments);
             const int result = dlg.ShowModal();
@@ -14006,7 +13995,6 @@ void Sidebar::update_texture_mapping_panel(bool sync_manager)
             updated.auto_adjust_filament_selection = dlg.auto_adjust_filament_selection();
             updated.reduce_outer_surface_texture = dlg.reduce_outer_surface_texture();
             updated.seam_hiding = dlg.seam_hiding();
-            updated.layer_order_dither = dlg.layer_order_dither();
             updated.edge_protection = dlg.edge_protection();
             updated.skip_unused_filaments = dlg.skip_unused_filaments();
             updated.nonlinear_offset_adjustment = dlg.nonlinear_offset_adjustment();

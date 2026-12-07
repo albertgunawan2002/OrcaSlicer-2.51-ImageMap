@@ -232,49 +232,6 @@ static int safe_mod(int value, int divisor)
     return out;
 }
 
-// Layer order dithering: every cycle of sequence.size() layers prints the sequence rotated and/or reversed, picked
-// pseudo-randomly per cycle, so the filaments keep printing once per cycle (same colour balance and tool changes) but
-// the order varies and the banding stops repeating. A cycle never starts with the filament the previous one ended with,
-// which would print two layers of one colour in a row.
-static unsigned int dithered_sequence_component(const std::vector<unsigned int> &sequence, uint64_t seed, int layer_index)
-{
-    const int n = int(sequence.size());
-    if (n < 3 || layer_index < 0)
-        return sequence[size_t(safe_mod(layer_index, n))];
-    const int cycle    = layer_index / n;
-    const int position = layer_index % n;
-    auto element = [&sequence, n](int option, int pos) {
-        const int rotation = option % n;
-        const bool reversed = option >= n;
-        return sequence[size_t(reversed ? safe_mod(rotation - pos, n) : safe_mod(rotation + pos, n))];
-    };
-    auto hash = [seed](uint64_t c) {
-        uint64_t x = seed * 0x9E3779B97F4A7C15ull + c * 0xBF58476D1CE4E5B9ull + 0x94D049BB133111EBull;
-        x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ull;
-        x ^= x >> 27; x *= 0x94D049BB133111EBull;
-        x ^= x >> 31;
-        return x;
-    };
-    // The option of each cycle depends on the previous cycle's last filament, so keep the chosen options per thread.
-    struct Memo { uint64_t seed = 0; std::vector<unsigned int> sequence; std::vector<int> options; };
-    static thread_local Memo memo;
-    if (memo.seed != seed || memo.sequence != sequence) {
-        memo.seed     = seed;
-        memo.sequence = sequence;
-        memo.options.clear();
-    }
-    while (int(memo.options.size()) <= cycle) {
-        const int c = int(memo.options.size());
-        int option = int(hash(uint64_t(c)) % uint64_t(2 * n));
-        if (c > 0) {
-            const unsigned int previous_last = element(memo.options.back(), n - 1);
-            for (int tries = 0; tries < 2 * n && element(option, 0) == previous_last; ++tries)
-                option = (option + 1) % (2 * n);
-        }
-        memo.options.push_back(option);
-    }
-    return element(memo.options[size_t(cycle)], position);
-}
 
 static std::vector<unsigned int> build_balanced_component_sequence(const std::vector<unsigned int> &ids,
                                                                    const std::vector<int>          &weights)
@@ -2484,7 +2441,6 @@ bool TextureMappingZone::operator==(const TextureMappingZone &rhs) const
            force_sequential_filaments == rhs.force_sequential_filaments &&
            reduce_outer_surface_texture == rhs.reduce_outer_surface_texture &&
            seam_hiding == rhs.seam_hiding &&
-           layer_order_dither == rhs.layer_order_dither &&
            edge_protection == rhs.edge_protection &&
            skip_unused_filaments == rhs.skip_unused_filaments &&
            nonlinear_offset_adjustment == rhs.nonlinear_offset_adjustment &&
@@ -2930,7 +2886,6 @@ std::string TextureMappingManager::serialize_entries()
         texture["ordered_roles"] = zone.force_sequential_filaments;
         texture["reduce_outer_surface_texture"] = false;
         texture["hide_seams"] = zone.seam_hiding;
-        texture["layer_order_dither"] = zone.layer_order_dither;
         texture["edge_protection"] = zone.edge_protection;
         texture["skip_unused_filaments"] = zone.skip_unused_filaments;
         texture["nonlinear_offset_adjustment"] = zone.nonlinear_offset_adjustment;
@@ -3234,7 +3189,6 @@ void TextureMappingManager::load_entries(const std::string &serialized,
         zone.force_sequential_filaments = texture.value("ordered_roles", false);
         zone.reduce_outer_surface_texture = false;
         zone.seam_hiding = texture.value("hide_seams", false);
-        zone.layer_order_dither = texture.value("layer_order_dither", false);
         zone.edge_protection = texture.value("edge_protection", false);
         zone.skip_unused_filaments = texture.value("skip_unused_filaments", false);
         zone.nonlinear_offset_adjustment = texture.value("nonlinear_offset_adjustment", false);
@@ -4132,8 +4086,6 @@ unsigned int TextureMappingManager::resolve_zone_component(const TextureMappingZ
     if (sequence.empty())
         return component_ids.front();
 
-    if (zone.layer_order_dither)
-        return dithered_sequence_component(sequence, zone.stable_id != 0 ? zone.stable_id : uint64_t(component_ids.front()), layer_index);
     return sequence[size_t(safe_mod(layer_index, int(sequence.size())))];
 }
 

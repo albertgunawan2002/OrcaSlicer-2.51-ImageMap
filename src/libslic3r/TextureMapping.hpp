@@ -195,7 +195,6 @@ struct TextureMappingZone
     static constexpr bool  DefaultForceSequentialFilaments = false;
     static constexpr bool  DefaultReduceOuterSurfaceTexture = false;
     static constexpr bool  DefaultSeamHiding = false;
-    static constexpr bool  DefaultLayerOrderDither = false;
     static constexpr bool  DefaultEdgeProtection = false;
     static constexpr bool  DefaultSkipUnusedFilaments = false;
     static constexpr bool  DefaultNonlinearOffsetAdjustment = false;
@@ -501,9 +500,6 @@ struct TextureMappingZone
     bool        force_sequential_filaments = DefaultForceSequentialFilaments;
     bool        reduce_outer_surface_texture = DefaultReduceOuterSurfaceTexture;
     bool        seam_hiding = DefaultSeamHiding;
-    // Vary the order in which the filaments take turns from one cycle of layers to the next, to break up the regular
-    // horizontal banding of mixed-colour sublayers. Each filament still prints once per cycle.
-    bool        layer_order_dither = DefaultLayerOrderDither;
     // Shrink the texture offset on thin features and at sharp convex corners (perimeter path modulation).
     bool        edge_protection = DefaultEdgeProtection;
     // Leave a filament out of the layer cycle on layers where the texture barely uses it, to save tool changes.
@@ -837,7 +833,6 @@ struct TextureMappingZone
         force_sequential_filaments = DefaultForceSequentialFilaments;
         reduce_outer_surface_texture = DefaultReduceOuterSurfaceTexture;
         seam_hiding = DefaultSeamHiding;
-        layer_order_dither = DefaultLayerOrderDither;
         edge_protection = DefaultEdgeProtection;
         skip_unused_filaments = DefaultSkipUnusedFilaments;
         nonlinear_offset_adjustment = DefaultNonlinearOffsetAdjustment;
