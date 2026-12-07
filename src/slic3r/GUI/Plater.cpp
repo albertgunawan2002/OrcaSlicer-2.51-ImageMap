@@ -2913,10 +2913,11 @@ public:
         dithering_choices.Add(_L("Halftone"));
         dithering_choices.Add(_L("Halftone (increased detail) - not recommended"));
         dithering_choices.Add(_L("Halftone v2"));
+        dithering_choices.Add(_L("Surface blue noise - recommended"));
         m_dithering_method_choice = new wxChoice(image_page, wxID_ANY, wxDefaultPosition, wxDefaultSize, dithering_choices);
         m_dithering_method_choice->SetSelection(std::clamp(dithering_method,
                                                            int(TextureMappingZone::DitheringClosest),
-                                                           int(TextureMappingZone::DitheringHalftoneV2)));
+                                                           int(TextureMappingZone::DitheringSurfaceBlueNoise)));
         dithering_row->Add(m_dithering_method_choice, 1, wxALIGN_CENTER_VERTICAL);
         m_dithering_enabled_checkbox->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent &) {
             update_dithering_options_visibility(true);
@@ -4282,7 +4283,7 @@ public:
         return m_dithering_method_choice ?
             std::clamp(m_dithering_method_choice->GetSelection(),
                        int(TextureMappingZone::DitheringClosest),
-                       int(TextureMappingZone::DitheringHalftoneV2)) :
+                       int(TextureMappingZone::DitheringSurfaceBlueNoise)) :
             TextureMappingZone::DefaultDitheringMethod;
     }
     float dithering_resolution_mm() const
@@ -5842,16 +5843,17 @@ private:
         const int method = m_dithering_method_choice != nullptr ?
             std::clamp(m_dithering_method_choice->GetSelection(),
                        int(TextureMappingZone::DitheringClosest),
-                       int(TextureMappingZone::DitheringHalftoneV2)) :
+                       int(TextureMappingZone::DitheringSurfaceBlueNoise)) :
             TextureMappingZone::DefaultDitheringMethod;
         const bool halftone = enabled &&
             (method == int(TextureMappingZone::DitheringHalftone) ||
              method == int(TextureMappingZone::DitheringHalftoneIncreasedDetail) ||
              method == int(TextureMappingZone::DitheringHalftoneV2));
+        const bool surface_blue_noise = enabled && method == int(TextureMappingZone::DitheringSurfaceBlueNoise);
         if (m_dithering_method_choice != nullptr)
             m_dithering_method_choice->Enable(enabled);
         if (m_dithering_resolution_panel != nullptr)
-            m_dithering_resolution_panel->Show(enabled && !halftone);
+            m_dithering_resolution_panel->Show(enabled && !halftone && !surface_blue_noise);
         if (m_halftone_dot_size_panel != nullptr)
             m_halftone_dot_size_panel->Show(halftone);
         if (m_compact_offset_mode_checkbox != nullptr) {

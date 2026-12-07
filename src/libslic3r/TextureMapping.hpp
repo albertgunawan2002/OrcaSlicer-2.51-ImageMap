@@ -165,7 +165,9 @@ struct TextureMappingZone
         DitheringOrderedBayer = 2,
         DitheringHalftone = 3,
         DitheringHalftoneIncreasedDetail = 4,
-        DitheringHalftoneV2 = 5
+        DitheringHalftoneV2 = 5,
+        // Fine blue-noise grain laid over the wall surface; each spot shows exactly one filament.
+        DitheringSurfaceBlueNoise = 6
     };
 
     enum TransmissionDistanceCalibrationMode : uint8_t {

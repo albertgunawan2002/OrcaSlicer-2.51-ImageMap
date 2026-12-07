@@ -74,6 +74,7 @@ struct TextureMappingOffsetContext {
     bool                            halftone_dithering_enabled { false };
     bool                            halftone_increased_detail_enabled { false };
     bool                            halftone_v2_enabled { false };
+    bool                            surface_blue_noise_enabled { false };
     bool                            nonlinear_offset_adjustment { false };
     int                             generic_solver_mix_model { TextureMappingZone::DefaultGenericSolverMixModel };
     Point                           object_center;

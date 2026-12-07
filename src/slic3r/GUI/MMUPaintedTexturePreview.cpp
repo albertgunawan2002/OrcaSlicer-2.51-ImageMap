@@ -2790,7 +2790,7 @@ bool is_halftone_dithering_method_for_texture_preview(int method)
 {
     const int clamped_method = std::clamp(method,
                                           int(TextureMappingZone::DitheringClosest),
-                                          int(TextureMappingZone::DitheringHalftoneV2));
+                                          int(TextureMappingZone::DitheringSurfaceBlueNoise));
     return clamped_method == int(TextureMappingZone::DitheringHalftone) ||
            clamped_method == int(TextureMappingZone::DitheringHalftoneIncreasedDetail) ||
            clamped_method == int(TextureMappingZone::DitheringHalftoneV2);
@@ -3398,7 +3398,7 @@ std::optional<TexturePreviewSimulationSettings> texture_preview_simulation_setti
         settings.mapping_mode != int(TextureMappingZone::TextureMappingRawValues);
     settings.dithering_method = std::clamp(zone->dithering_method,
                                            int(TextureMappingZone::DitheringClosest),
-                                           int(TextureMappingZone::DitheringHalftoneV2));
+                                           int(TextureMappingZone::DitheringSurfaceBlueNoise));
     settings.dithering_resolution_mm = std::clamp(zone->dithering_resolution_mm,
                                                   TextureMappingZone::MinDitheringResolutionMm,
                                                   TextureMappingZone::MaxDitheringResolutionMm);
@@ -4103,7 +4103,7 @@ TexturePreviewSimulationResult build_simulated_texture_preview_result(size_t sig
                     std::array<float, 3> target_color = texture_preview_target_color(settings, sample_rgba);
                     const int clamped_method = std::clamp(settings.dithering_method,
                                                           int(TextureMappingZone::DitheringClosest),
-                                                          int(TextureMappingZone::DitheringHalftoneV2));
+                                                          int(TextureMappingZone::DitheringSurfaceBlueNoise));
                     if (clamped_method == int(TextureMappingZone::DitheringFloydSteinberg)) {
                         for (size_t axis = 0; axis < 3; ++axis)
                             target_color[axis] += floyd_error_current[x][axis];
@@ -4195,7 +4195,7 @@ TexturePreviewSimulationResult build_simulated_texture_preview_result(size_t sig
         if (use_binary_dithering &&
             std::clamp(settings.dithering_method,
                        int(TextureMappingZone::DitheringClosest),
-                       int(TextureMappingZone::DitheringHalftoneV2)) == int(TextureMappingZone::DitheringFloydSteinberg)) {
+                       int(TextureMappingZone::DitheringSurfaceBlueNoise)) == int(TextureMappingZone::DitheringFloydSteinberg)) {
             floyd_error_current.swap(floyd_error_next);
             std::fill(floyd_error_next.begin(), floyd_error_next.end(), std::array<float, 3>{ { 0.f, 0.f, 0.f } });
         }
@@ -6861,7 +6861,7 @@ static bool texture_preview_zone_uses_halftone_model(const TextureMappingZone &z
                                         int(TextureMappingZone::TextureMappingRawValues));
     const int method = std::clamp(zone.dithering_method,
                                   int(TextureMappingZone::DitheringClosest),
-                                  int(TextureMappingZone::DitheringHalftoneV2));
+                                  int(TextureMappingZone::DitheringSurfaceBlueNoise));
     return mapping_mode != int(TextureMappingZone::TextureMappingRawValues) &&
            zone.dithering_enabled &&
            is_halftone_dithering_method_for_texture_preview(method);

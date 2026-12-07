@@ -1301,10 +1301,11 @@ bool is_halftone_dithering_method(int method)
 {
     const int clamped_method = std::clamp(method,
                                           int(TextureMappingZone::DitheringClosest),
-                                          int(TextureMappingZone::DitheringHalftoneV2));
+                                          int(TextureMappingZone::DitheringSurfaceBlueNoise));
     return clamped_method == int(TextureMappingZone::DitheringHalftone) ||
            clamped_method == int(TextureMappingZone::DitheringHalftoneIncreasedDetail) ||
-           clamped_method == int(TextureMappingZone::DitheringHalftoneV2);
+           clamped_method == int(TextureMappingZone::DitheringHalftoneV2) ||
+           clamped_method == int(TextureMappingZone::DitheringSurfaceBlueNoise);
 }
 
 float halftone_threshold(float x_mm, float y_mm, float dot_size_mm)
@@ -1447,7 +1448,7 @@ float dither_pitch(float base_outer_width_mm,
     const float high_res_step_mm = std::clamp(base_outer_width_mm * 0.20f, 0.04f, 0.12f);
     const int clamped_method = std::clamp(dithering_method,
                                           int(TextureMappingZone::DitheringClosest),
-                                          int(TextureMappingZone::DitheringHalftoneV2));
+                                          int(TextureMappingZone::DitheringSurfaceBlueNoise));
     if (is_halftone_dithering_method(clamped_method)) {
         const float dot_sample_step_mm =
             std::clamp(std::clamp(halftone_dot_size_mm,
@@ -2178,7 +2179,7 @@ TextureMappingOffsetWeightField build_texture_mapping_offset_weight_field(const 
     const int clamped_binary_dither_method =
         std::clamp(dithering_method,
                    int(TextureMappingZone::DitheringClosest),
-                   int(TextureMappingZone::DitheringHalftoneV2));
+                   int(TextureMappingZone::DitheringSurfaceBlueNoise));
     std::vector<uint32_t> binary_dither_masks;
     const bool has_calibrated_side_candidates =
         calibrated_side_candidates != nullptr && !calibrated_side_candidates->empty();
@@ -3654,13 +3655,15 @@ std::optional<TextureMappingOffsetContext> build_texture_mapping_offset_context_
     const bool dithering_enabled = zone.dithering_enabled && !raw_texture_mapping_mode;
     const int dithering_method = std::clamp(zone.dithering_method,
                                             int(TextureMappingZone::DitheringClosest),
-                                            int(TextureMappingZone::DitheringHalftoneV2));
+                                            int(TextureMappingZone::DitheringSurfaceBlueNoise));
     const bool halftone_dithering_enabled =
         dithering_enabled && is_halftone_dithering_method(dithering_method);
     const bool halftone_increased_detail_enabled =
         dithering_enabled && dithering_method == int(TextureMappingZone::DitheringHalftoneIncreasedDetail);
     const bool halftone_v2_enabled =
         dithering_enabled && dithering_method == int(TextureMappingZone::DitheringHalftoneV2);
+    const bool surface_blue_noise_enabled =
+        dithering_enabled && dithering_method == int(TextureMappingZone::DitheringSurfaceBlueNoise);
     const float dither_pitch_mm =
         dither_pitch(base_outer_width_mm,
                      dithering_method,
@@ -3778,6 +3781,7 @@ std::optional<TextureMappingOffsetContext> build_texture_mapping_offset_context_
     context.halftone_dithering_enabled = halftone_dithering_enabled;
     context.halftone_increased_detail_enabled = halftone_increased_detail_enabled;
     context.halftone_v2_enabled = halftone_v2_enabled;
+    context.surface_blue_noise_enabled = surface_blue_noise_enabled;
     context.nonlinear_offset_adjustment = zone.nonlinear_offset_adjustment;
     context.generic_solver_mix_model = generic_solver_mix_model;
     context.object_center = print_object.bounding_box().center();
@@ -3842,6 +3846,189 @@ std::optional<TextureMappingOffsetContext> build_texture_mapping_offset_context_
     return context;
 }
 
+// ---- Surface blue noise dithering -------------------------------------------------------------------------------
+// A 16x16x16 blue-noise threshold volume (void-and-cluster, fixed seed, built once). Wall points look it up by
+// (x / grain, y / grain, layer cycle), so any wall, at any angle, cuts a slice through the same even, stripe-free
+// noise, and the pattern carries on smoothly from layer to layer. No axis switching, no seams, same on every slice.
+static constexpr int kSurfaceBlueNoiseSize = 16;
+
+static const std::vector<float> &surface_blue_noise_volume()
+{
+    static const std::vector<float> volume = []() {
+        constexpr int    N     = kSurfaceBlueNoiseSize;
+        constexpr int    count = N * N * N;
+        constexpr int    R     = 4;
+        constexpr double sigma = 1.6;
+        auto idx = [](int x, int y, int z) {
+            auto w = [](int v) { return ((v % N) + N) % N; };
+            return (w(z) * N + w(y)) * N + w(x);
+        };
+        std::vector<double> kernel;
+        kernel.reserve((2 * R + 1) * (2 * R + 1) * (2 * R + 1));
+        for (int dz = -R; dz <= R; ++dz)
+            for (int dy = -R; dy <= R; ++dy)
+                for (int dx = -R; dx <= R; ++dx)
+                    kernel.emplace_back(std::exp(-double(dx * dx + dy * dy + dz * dz) / (2.0 * sigma * sigma)));
+        auto splat = [&](std::vector<double> &energy, int cell, double sign) {
+            const int x = cell % N, y = (cell / N) % N, z = cell / (N * N);
+            size_t k = 0;
+            for (int dz = -R; dz <= R; ++dz)
+                for (int dy = -R; dy <= R; ++dy)
+                    for (int dx = -R; dx <= R; ++dx)
+                        energy[idx(x + dx, y + dy, z + dz)] += sign * kernel[k++];
+        };
+        auto tightest_cluster = [&](const std::vector<char> &on, const std::vector<double> &energy) {
+            int best = -1;
+            for (int i = 0; i < count; ++i)
+                if (on[i] && (best < 0 || energy[i] > energy[best]))
+                    best = i;
+            return best;
+        };
+        auto largest_void = [&](const std::vector<char> &on, const std::vector<double> &energy) {
+            int best = -1;
+            for (int i = 0; i < count; ++i)
+                if (!on[i] && (best < 0 || energy[i] < energy[best]))
+                    best = i;
+            return best;
+        };
+
+        // Initial pattern: ~10 % of the cells from a fixed-seed generator, then relaxed so the points spread evenly.
+        std::vector<char>   proto(count, 0);
+        std::vector<double> proto_energy(count, 0.0);
+        uint64_t            state = 0x9E3779B97F4A7C15ull;
+        int                 ones  = 0;
+        while (ones < count / 10) {
+            state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+            const int cell = int(state % uint64_t(count));
+            if (!proto[cell]) {
+                proto[cell] = 1;
+                splat(proto_energy, cell, 1.0);
+                ++ones;
+            }
+        }
+        for (int guard = 0; guard < count; ++guard) {
+            const int cluster = tightest_cluster(proto, proto_energy);
+            proto[cluster] = 0;
+            splat(proto_energy, cluster, -1.0);
+            const int hole = largest_void(proto, proto_energy);
+            proto[hole] = 1;
+            splat(proto_energy, hole, 1.0);
+            if (hole == cluster)
+                break;
+        }
+
+        std::vector<int> rank(count, 0);
+        {
+            std::vector<char>   on     = proto;
+            std::vector<double> energy = proto_energy;
+            for (int r = ones - 1; r >= 0; --r) {
+                const int cluster = tightest_cluster(on, energy);
+                on[cluster] = 0;
+                splat(energy, cluster, -1.0);
+                rank[cluster] = r;
+            }
+        }
+        {
+            std::vector<char>   on     = proto;
+            std::vector<double> energy = proto_energy;
+            for (int r = ones; r < count; ++r) {
+                const int hole = largest_void(on, energy);
+                on[hole] = 1;
+                splat(energy, hole, 1.0);
+                rank[hole] = r;
+            }
+        }
+        std::vector<float> out(count, 0.5f);
+        for (int i = 0; i < count; ++i)
+            out[i] = (float(rank[i]) + 0.5f) / float(count);
+        return out;
+    }();
+    return volume;
+}
+
+static float surface_blue_noise_threshold(int ix, int iy, int iz)
+{
+    constexpr int N = kSurfaceBlueNoiseSize;
+    auto w   = [](int v) { return ((v % N) + N) % N; };
+    auto div = [](int v) { return v >= 0 ? v / N : -((-v + N - 1) / N); };
+    // Shift the (toroidal) tile by a hashed offset per tile so a large flat wall shows no repeat every 16 grains.
+    uint64_t h = uint64_t(uint32_t(div(ix))) * 0x9E3779B1ull ^ uint64_t(uint32_t(div(iy))) * 0x85EBCA77ull ^
+                 uint64_t(uint32_t(div(iz))) * 0xC2B2AE3Dull;
+    h ^= h >> 29; h *= 0xBF58476D1CE4E5B9ull; h ^= h >> 32;
+    const int ox = int(h & 15u), oy = int((h >> 4) & 15u), oz = int((h >> 8) & 15u);
+    return surface_blue_noise_volume()[size_t((w(iz + oz) * N + w(iy + oy)) * N + w(ix + ox))];
+}
+
+// 1 where the active filament's wall should stand out at this spot, 0 where it should tuck in. Every spot picks
+// exactly one filament per layer cycle, in proportion to the texture's filament weights there, so a cycle shows one
+// clean colour at each spot instead of two filaments fighting or a gap where none stands out. Weak weights are
+// dropped and a clearly dominant filament is printed solid: dithering a colour the palette already has only adds
+// noise.
+static float surface_blue_noise_strength(const TextureMappingOffsetContext &context, float x_mm, float y_mm)
+{
+    const size_t n = context.weight_field.empty() ? context.weight_field.fallback_weights.size() :
+                                                    context.weight_field.component_count;
+    if (n == 0 || context.active_component_idx >= n)
+        return 0.f;
+
+    std::vector<float> weights = context.weight_field.empty() ?
+        context.weight_field.fallback_weights :
+        sample_weight_field_components(context.weight_field, x_mm, y_mm, context.high_resolution_texture_sampling);
+    weights.resize(n, 0.f);
+    float sum = 0.f;
+    for (float &w : weights) {
+        w = std::isfinite(w) ? clamp01f(w) : 0.f;
+        sum += w;
+    }
+    if (sum <= EPSILON)
+        return 0.f;
+    constexpr float kDropBelow  = 0.06f;
+    constexpr float kSolidAbove = 0.85f;
+    float kept = 0.f;
+    for (float &w : weights) {
+        w /= sum;
+        if (w < kDropBelow)
+            w = 0.f;
+        kept += w;
+    }
+    if (kept <= EPSILON)
+        return 0.f;
+    size_t dominant = 0;
+    for (size_t idx = 0; idx < n; ++idx) {
+        weights[idx] /= kept;
+        if (weights[idx] > weights[dominant])
+            dominant = idx;
+    }
+    if (weights[dominant] >= kSolidAbove)
+        return dominant == context.active_component_idx ? 1.f : 0.f;
+
+    // Grain: about one line width across, one layer cycle tall, so the smallest dot is one printable bead.
+    const float grain_mm = std::clamp(context.base_outer_width_mm > EPSILON ? context.base_outer_width_mm : 0.42f, 0.3f, 1.f);
+    const size_t cycle_layers = std::max<size_t>(1, context.component_ids.empty() ? n : context.component_ids.size());
+    int layer_id = 0;
+    if (context.layer != nullptr)
+        layer_id = int(context.layer->id());
+    else if (std::isfinite(context.sample_z_mm) && context.layer_height_mm > EPSILON)
+        layer_id = int(std::lround(context.sample_z_mm / context.layer_height_mm));
+    const int ix = int(std::floor(x_mm / grain_mm));
+    const int iy = int(std::floor(y_mm / grain_mm));
+    const int iz = int(std::floor(float(layer_id) / float(cycle_layers)));
+    const float t = surface_blue_noise_threshold(ix, iy, iz);
+
+    float cumulative = 0.f;
+    size_t chosen = dominant;
+    for (size_t idx = 0; idx < n; ++idx) {
+        if (weights[idx] <= 0.f)
+            continue;
+        cumulative += weights[idx];
+        if (t < cumulative) {
+            chosen = idx;
+            break;
+        }
+    }
+    return chosen == context.active_component_idx ? 1.f : 0.f;
+}
+
 // TD scales each filament's width by how opaque it is. Applied as is, a face printed in one opaque filament would be
 // pulled inside the model surface and change the part's size. Renormalise at the sample so the strongest TD-weighted
 // filament there stays at full width: TD only shifts the balance between filaments, never the outer geometry.
@@ -3890,7 +4077,9 @@ float texture_mapping_offset_surface_inset_mm(const TextureMappingOffsetContext 
                                 context.high_resolution_texture_sampling,
                                 context.compact_offset_mode);
         td_width_factor = renormalized_td_width_factor(context, desired_strength, unscale<float>(point.x()), unscale<float>(point.y()));
-        if (context.halftone_dithering_enabled) {
+        if (context.surface_blue_noise_enabled) {
+            desired_strength = surface_blue_noise_strength(context, unscale<float>(point.x()), unscale<float>(point.y()));
+        } else if (context.halftone_dithering_enabled) {
             const float x_mm = unscale<float>(point.x());
             const float y_mm = unscale<float>(point.y());
             float z_mm = context.layer != nullptr ? float(context.layer->print_z) : 0.f;

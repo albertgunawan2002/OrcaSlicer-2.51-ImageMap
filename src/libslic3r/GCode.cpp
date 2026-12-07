@@ -10397,10 +10397,11 @@ static bool is_halftone_dithering_method_for_gcode(int method)
 {
     const int clamped_method = std::clamp(method,
                                           int(TextureMappingZone::DitheringClosest),
-                                          int(TextureMappingZone::DitheringHalftoneV2));
+                                          int(TextureMappingZone::DitheringSurfaceBlueNoise));
     return clamped_method == int(TextureMappingZone::DitheringHalftone) ||
            clamped_method == int(TextureMappingZone::DitheringHalftoneIncreasedDetail) ||
-           clamped_method == int(TextureMappingZone::DitheringHalftoneV2);
+           clamped_method == int(TextureMappingZone::DitheringHalftoneV2) ||
+           clamped_method == int(TextureMappingZone::DitheringSurfaceBlueNoise);
 }
 
 static float dither_pitch_for_gcode(float base_outer_width_mm,
@@ -10411,7 +10412,7 @@ static float dither_pitch_for_gcode(float base_outer_width_mm,
     const float high_res_step_mm = std::clamp(base_outer_width_mm * 0.20f, 0.04f, 0.12f);
     const int clamped_method = std::clamp(dithering_method,
                                           int(TextureMappingZone::DitheringClosest),
-                                          int(TextureMappingZone::DitheringHalftoneV2));
+                                          int(TextureMappingZone::DitheringSurfaceBlueNoise));
     if (is_halftone_dithering_method_for_gcode(clamped_method)) {
         const float dot_sample_step_mm =
             std::clamp(std::clamp(halftone_dot_size_mm,
@@ -12108,7 +12109,7 @@ static VertexColorOverhangWeightField build_vertex_color_weight_field_for_gcode(
     const int clamped_binary_dither_method =
         std::clamp(dithering_method,
                    int(TextureMappingZone::DitheringClosest),
-                   int(TextureMappingZone::DitheringHalftoneV2));
+                   int(TextureMappingZone::DitheringSurfaceBlueNoise));
     std::vector<uint32_t> binary_dither_masks;
     const bool has_calibrated_side_candidates =
         calibrated_side_candidates != nullptr && !calibrated_side_candidates->empty();
@@ -12933,7 +12934,7 @@ std::optional<PreferredSeamPoint> GCode::texture_mapping_seam_hiding_hint(const 
         zone->texture_mapping_mode != int(TextureMappingZone::TextureMappingRawValues);
     const int dithering_method = std::clamp(zone->dithering_method,
                                             int(TextureMappingZone::DitheringClosest),
-                                            int(TextureMappingZone::DitheringHalftoneV2));
+                                            int(TextureMappingZone::DitheringSurfaceBlueNoise));
     const bool halftone_dithering_enabled =
         dithering_enabled && is_halftone_dithering_method_for_gcode(dithering_method);
     const float seam_texture_base_width_mm =
