@@ -1822,6 +1822,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionIntsNullable,        filament_flush_temp))
     ((ConfigOptionString,              texture_mapping_definitions))
     ((ConfigOptionString,              texture_mapping_global_settings))
+    ((ConfigOptionString,              filament_transmission_distances))
     // Fast-purge flush temperature; consumed only when prime_volume_mode==pvmFast.
     ((ConfigOptionIntsNullable,        filament_flush_temp_fast))
     // BBS

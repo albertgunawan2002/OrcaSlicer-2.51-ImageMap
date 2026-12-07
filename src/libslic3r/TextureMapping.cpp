@@ -4114,4 +4114,131 @@ std::string TextureMappingManager::blend_color_multi(const std::vector<std::pair
                        std::clamp(int(std::lround(rgb[2] * 255.f)), 0, 255)});
 }
 
+
+void TextureMappingManager::apply_filament_transmission_distances(const std::vector<float> &slot_tds_mm)
+{
+    bool any = false;
+    for (float td : slot_tds_mm)
+        any |= std::isfinite(td) && td > 0.f;
+    if (!any)
+        return;
+    for (TextureMappingZone &zone : m_zones) {
+        if (zone.filament_transmission_distances_mm.size() < slot_tds_mm.size())
+            zone.filament_transmission_distances_mm.resize(slot_tds_mm.size(), 0.f);
+        for (size_t i = 0; i < slot_tds_mm.size(); ++i) {
+            float &value = zone.filament_transmission_distances_mm[i];
+            const float slot = slot_tds_mm[i];
+            if ((!std::isfinite(value) || value <= 0.f) && std::isfinite(slot) && slot > 0.f)
+                value = std::clamp(slot, 0.01f, 50.f);
+        }
+    }
+}
+
+std::string filament_library_normalize_color(const std::string &color)
+{
+    std::string hex;
+    for (char c : color)
+        if (std::isxdigit(static_cast<unsigned char>(c)))
+            hex.push_back(char(std::toupper(static_cast<unsigned char>(c))));
+    if (hex.size() == 3)
+        hex = std::string{ hex[0], hex[0], hex[1], hex[1], hex[2], hex[2] };
+    if (hex.size() < 6)
+        return "#FFFFFF";
+    return "#" + hex.substr(0, 6);
+}
+
+std::vector<FilamentLibraryEntry> filament_library_from_json(const std::string &json)
+{
+    std::vector<FilamentLibraryEntry> out;
+    if (json.empty())
+        return out;
+    try {
+        const nlohmann::json root = nlohmann::json::parse(json);
+        const nlohmann::json &list = root.is_object() && root.contains("filaments") ? root["filaments"] : root;
+        if (!list.is_array())
+            return out;
+        for (const nlohmann::json &item : list) {
+            if (!item.is_object())
+                continue;
+            FilamentLibraryEntry entry;
+            entry.name     = item.value("name", std::string());
+            entry.color    = filament_library_normalize_color(item.value("color", std::string("#FFFFFF")));
+            entry.td_mm    = item.value("td", 0.f);
+            entry.in_stock = item.value("in_stock", true);
+            if (!std::isfinite(entry.td_mm) || entry.td_mm < 0.f)
+                entry.td_mm = 0.f;
+            entry.td_mm = std::min(entry.td_mm, 50.f);
+            out.emplace_back(std::move(entry));
+        }
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(warning) << "filament_library_from_json: " << e.what();
+    }
+    return out;
+}
+
+std::string filament_library_to_json(const std::vector<FilamentLibraryEntry> &entries)
+{
+    nlohmann::json list = nlohmann::json::array();
+    for (const FilamentLibraryEntry &entry : entries)
+        list.push_back({ { "name", entry.name },
+                         { "color", filament_library_normalize_color(entry.color) },
+                         { "td", entry.td_mm },
+                         { "in_stock", entry.in_stock } });
+    nlohmann::json root;
+    root["version"]   = 1;
+    root["filaments"] = std::move(list);
+    return root.dump();
+}
+
+std::string filament_library_td_map_json(const std::vector<FilamentLibraryEntry> &entries)
+{
+    nlohmann::json map = nlohmann::json::object();
+    // In-stock entries win when two share a colour.
+    for (int pass = 0; pass < 2; ++pass)
+        for (const FilamentLibraryEntry &entry : entries) {
+            if (entry.in_stock != (pass == 0) || entry.td_mm <= 0.f)
+                continue;
+            const std::string key = filament_library_normalize_color(entry.color);
+            if (!map.contains(key))
+                map[key] = entry.td_mm;
+        }
+    return map.empty() ? std::string() : map.dump();
+}
+
+std::vector<float> filament_tds_for_colours(const std::string &td_map_json, const std::vector<std::string> &colours)
+{
+    std::vector<float> out(colours.size(), 0.f);
+    if (td_map_json.empty() || colours.empty())
+        return out;
+    std::vector<std::pair<std::array<int, 3>, float>> known;
+    auto rgb = [](const std::string &hex) {
+        const std::string h = filament_library_normalize_color(hex);
+        return std::array<int, 3>{ std::stoi(h.substr(1, 2), nullptr, 16), std::stoi(h.substr(3, 2), nullptr, 16),
+                                   std::stoi(h.substr(5, 2), nullptr, 16) };
+    };
+    try {
+        const nlohmann::json map = nlohmann::json::parse(td_map_json);
+        if (!map.is_object())
+            return out;
+        for (auto it = map.begin(); it != map.end(); ++it)
+            if (it.value().is_number() && it.value().get<float>() > 0.f)
+                known.emplace_back(rgb(it.key()), it.value().get<float>());
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(warning) << "filament_tds_for_colours: " << e.what();
+        return out;
+    }
+    for (size_t i = 0; i < colours.size(); ++i) {
+        const std::array<int, 3> c = rgb(colours[i]);
+        int best = std::numeric_limits<int>::max();
+        for (const auto &[k, td] : known) {
+            const int d = std::max({ std::abs(k[0] - c[0]), std::abs(k[1] - c[1]), std::abs(k[2] - c[2]) });
+            if (d < best && d <= 6) {
+                best   = d;
+                out[i] = std::clamp(td, 0.01f, 50.f);
+            }
+        }
+    }
+    return out;
+}
+
 } // namespace Slic3r

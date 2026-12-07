@@ -6,6 +6,7 @@
 #include "BitmapCache.hpp"
 #include "GLShader.hpp"
 #include "GUI_App.hpp"
+#include "FilamentLibraryDialog.hpp"
 
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Geometry.hpp"
@@ -820,6 +821,8 @@ std::vector<float> contoning_flat_surface_preview_transmission_distances(
             if (std::isfinite(explicit_td) && explicit_td > 0.f)
                 td_mm = explicit_td;
         }
+        if (td_mm <= 0.f)
+            td_mm = GUI::filament_library_slot_td(component_id);
         if (td_mm <= 0.f &&
             (texture_preview_black_role_component(zone.filament_color_mode, idx, settings.component_ids.size()) ||
              texture_preview_black_color_filament(settings.component_colors[idx])))
@@ -3512,9 +3515,11 @@ std::optional<TexturePreviewSimulationSettings> texture_preview_simulation_setti
         component_transmission_distances_mm.reserve(settings.component_ids.size());
         for (const unsigned int component_id : settings.component_ids) {
             const size_t idx = component_id > 0 ? size_t(component_id - 1) : size_t(-1);
-            const float value = idx < zone->filament_transmission_distances_mm.size() ?
+            float value = idx < zone->filament_transmission_distances_mm.size() ?
                 zone->filament_transmission_distances_mm[idx] :
                 0.f;
+            if (!(value > 0.f))
+                value = GUI::filament_library_slot_td(component_id);
             component_transmission_distances_mm.emplace_back(std::isfinite(value) && value > 0.f ? std::clamp(value, 0.01f, 50.f) : 0.f);
         }
         std::optional<ColorSolverCandidateSet> calibrated_candidates =

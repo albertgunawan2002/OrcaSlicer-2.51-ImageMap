@@ -3272,6 +3272,14 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionString("#FFFFFFFF"));
 
+    def = this->add("filament_transmission_distances", coString);
+    def->label = L("Filament TD by colour");
+    def->tooltip = L("Transmission distance of each filament colour, from the My filaments library. Texture zones use it "
+                     "for any filament whose TD they don't set themselves.");
+    def->gui_flags = "serialized";
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionString(""));
+
     def = this->add("texture_mapping_global_settings", coString);
     def->label = L("Texture mapping global settings");
     def->tooltip = L("Serialized global texture mapping settings.");

@@ -2053,6 +2053,9 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
     std::vector<std::string> physical_filament_colors = m_config.filament_colour.values;
     physical_filament_colors.resize(num_extruders, "#FFFFFF");
     m_texture_mapping_mgr.load_entries(new_full_config.opt_string("texture_mapping_definitions"), physical_filament_colors);
+    if (new_full_config.has("filament_transmission_distances"))
+        m_texture_mapping_mgr.apply_filament_transmission_distances(
+            filament_tds_for_colours(new_full_config.opt_string("filament_transmission_distances"), physical_filament_colors));
     const size_t num_total_filaments = m_texture_mapping_mgr.total_filaments(num_extruders);
 
     ModelObjectStatusDB model_object_status_db;

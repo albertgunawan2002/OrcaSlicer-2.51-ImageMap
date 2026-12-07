@@ -342,6 +342,7 @@
 #include "DeviceCore/DevConfigUtil.h"
 #include "DeviceCore/DevDefs.h"
 #include "BBLTopbar.hpp"
+#include "FilamentLibraryDialog.hpp"
 
 namespace fs = boost::filesystem;
 using namespace nlohmann;
@@ -1599,9 +1600,10 @@ static std::vector<float> texture_mapping_component_tds(const TextureMappingZone
     out.reserve(ids.size());
     for (unsigned int id : ids) {
         const size_t idx = id > 0 ? size_t(id - 1) : size_t(-1);
-        out.emplace_back(idx < zone.filament_transmission_distances_mm.size() ?
-                             zone.filament_transmission_distances_mm[idx] :
-                             0.f);
+        float td = idx < zone.filament_transmission_distances_mm.size() ? zone.filament_transmission_distances_mm[idx] : 0.f;
+        if (!(td > 0.f))
+            td = filament_library_slot_td(id); // the zone doesn't set one: the filament's own TD
+        out.emplace_back(td);
     }
     return out;
 }
@@ -2966,6 +2968,8 @@ public:
                                               value,
                                               0.1);
             spin->SetDigits(2);
+            spin->SetToolTip(_L("0 = use the filament's TD from My Filaments (matched by slot colour). Any other value "
+                                "overrides it for this zone."));
             row->Add(spin, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, gap / 2);
             row->Add(new wxStaticText(filament_page, wxID_ANY, _L("mm")), 0, wxALIGN_CENTER_VERTICAL);
             m_transmission_distance_spins.emplace_back(spin);
@@ -6601,6 +6605,7 @@ struct Sidebar::priv
     ScalableButton* m_texture_mapping_icon = nullptr;
     wxStaticText* m_staticText_texture_mapping = nullptr;
     Button* m_btn_add_texture_map = nullptr;
+    Button* m_btn_filament_library = nullptr;
     std::unordered_set<size_t> m_expanded_texture_mapping_rows;
     int m_texture_mapping_advanced_options_tab = 0;
     bool m_texture_mapping_filament_strength_offsets_expanded = false;
@@ -9313,11 +9318,24 @@ Sidebar::Sidebar(Plater *parent)
         add_texture_map_action();
     });
 
+    p->m_btn_filament_library = new Button(p->m_panel_texture_mapping_title, _L("My Filaments"));
+    p->m_btn_filament_library->SetStyle(ButtonStyle::Regular, ButtonType::Compact);
+    p->m_btn_filament_library->SetToolTip(_L("Your filaments with their colours and TD values: put one in a slot, mark what's "
+                                              "in stock, or get the best set suggested for this model."));
+    p->m_btn_filament_library->Bind(wxEVT_LEFT_DOWN, stop_texture_map_button_mouse);
+    p->m_btn_filament_library->Bind(wxEVT_LEFT_UP, stop_texture_map_button_mouse);
+    p->m_btn_filament_library->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) {
+        FilamentLibraryDialog dlg(wxGetApp().mainframe);
+        dlg.ShowModal();
+        update_texture_mapping_panel();
+    });
+
     wxBoxSizer* h_sizer_texture_title = new wxBoxSizer(wxHORIZONTAL);
     h_sizer_texture_title->Add(p->m_texture_mapping_icon, 0, wxALIGN_CENTER | wxLEFT, FromDIP(SidebarProps::TitlebarMargin()));
     h_sizer_texture_title->AddSpacer(FromDIP(SidebarProps::ElementSpacing()));
     h_sizer_texture_title->Add(p->m_staticText_texture_mapping, 0, wxALIGN_CENTER);
     h_sizer_texture_title->AddStretchSpacer();
+    h_sizer_texture_title->Add(p->m_btn_filament_library, 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::ElementSpacing()));
     h_sizer_texture_title->Add(p->m_btn_add_texture_map, 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::TitlebarMargin()));
     h_sizer_texture_title->SetMinSize(-1, FromDIP(30));
     p->m_panel_texture_mapping_title->SetSizer(h_sizer_texture_title);
@@ -12530,6 +12548,8 @@ void Sidebar::update_texture_mapping_panel(bool sync_manager)
 {
     if (p->m_panel_texture_mapping_title == nullptr || p->m_panel_texture_mapping_content == nullptr)
         return;
+    // Slots take their TD from My filaments by colour; keep the project's colour -> TD map current.
+    sync_filament_library_to_project();
 
     wxWindowUpdateLocker no_updates_sidebar(this);
     wxWindowUpdateLocker no_updates_panel(p->m_panel_texture_mapping_content);

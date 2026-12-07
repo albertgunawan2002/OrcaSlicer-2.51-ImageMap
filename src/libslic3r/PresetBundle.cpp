@@ -132,6 +132,7 @@ static std::vector<std::string> s_project_options {
     "filament_multi_colour",
     "texture_mapping_definitions",
     "texture_mapping_global_settings",
+    "filament_transmission_distances",
     "wipe_tower_x",
     "wipe_tower_y",
     "curr_bed_type",

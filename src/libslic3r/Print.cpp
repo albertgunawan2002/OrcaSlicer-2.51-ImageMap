@@ -729,7 +729,8 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "texture_mapping_outer_wall_gradient_max_line_width"
             || opt_key == "texture_mapping_outer_wall_gradient_min_line_width"
             || opt_key == "texture_mapping_definitions"
-            || opt_key == "texture_mapping_global_settings") {
+            || opt_key == "texture_mapping_global_settings"
+            || opt_key == "filament_transmission_distances") {
             osteps.emplace_back(posPerimeters);
             osteps.emplace_back(posSupportMaterial);
             steps.emplace_back(psWipeTower);

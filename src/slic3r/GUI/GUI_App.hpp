@@ -416,6 +416,8 @@ public:
     Slic3r::TaskManager*   getTaskManager() { return m_task_manager; }
     HMSQuery* get_hms_query() { return hms_query; }
     NetworkAgent* getAgent() { return m_agent; }
+    // Ask the preset sync loop to push changed user presets on its next tick.
+    void request_user_presets_push() { m_sync_user_presets_now.store(true, std::memory_order_release); }
     // Version that wrote the app config before this run; empty when there was no app config.
     const boost::optional<Semver>& last_config_version() const { return m_last_config_version; }
 

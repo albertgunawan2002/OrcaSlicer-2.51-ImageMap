@@ -1071,6 +1071,9 @@ public:
 
     void clear();
     void refresh(const std::vector<std::string> &filament_colours);
+    // Fill each zone's unset TD (0) per physical filament from the slot's own TD (from the filament library). A TD a
+    // zone sets itself stays: it overrides the filament's for that project.
+    void apply_filament_transmission_distances(const std::vector<float> &slot_tds_mm);
     void remove_physical_filament(unsigned int deleted_filament_id);
 
     TextureMappingZone *add_zone(size_t num_physical,
@@ -1172,6 +1175,25 @@ private:
     uint64_t                        m_next_stable_id = 1;
     std::vector<std::string>        m_filament_colours;
 };
+
+// ---- My filaments library ---------------------------------------------------------------------------------------
+// The user's own filaments: a name, a colour and a TD, and whether the spool is in stock. Temps and flow stay with the
+// filament preset in the slot. A slot takes its TD from the library entry with the slot's colour.
+struct FilamentLibraryEntry
+{
+    std::string name;
+    std::string color { "#FFFFFF" }; // #RRGGBB
+    float       td_mm { 0.f };       // 0 = not measured
+    bool        in_stock { true };
+};
+
+std::string                       filament_library_normalize_color(const std::string &color);
+std::vector<FilamentLibraryEntry> filament_library_from_json(const std::string &json);
+std::string                       filament_library_to_json(const std::vector<FilamentLibraryEntry> &entries);
+// Colour -> TD for every entry with a TD, as stored in the project (filament_transmission_distances).
+std::string                       filament_library_td_map_json(const std::vector<FilamentLibraryEntry> &entries);
+// Per slot TD from such a map, by the slot's colour (exact, or within a few RGB steps). 0 where nothing matches.
+std::vector<float>                filament_tds_for_colours(const std::string &td_map_json, const std::vector<std::string> &colours);
 
 } // namespace Slic3r
 
