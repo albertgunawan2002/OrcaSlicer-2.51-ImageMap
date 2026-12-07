@@ -1326,6 +1326,7 @@ bool GLCanvas3D::LayersEditing::texture_detail_layer_height_profile(GLCanvas3D &
     const std::vector<int> object_ids = this->edited_object_ids();
     std::vector<std::vector<double>> profiles;
     bool any = false;
+    m_texture_detail_found_slice      = false;
     m_texture_detail_min_layer_height = std::numeric_limits<double>::max();
     m_texture_detail_max_layer_height = 0.;
     for (int object_id : object_ids) {
@@ -1333,7 +1334,9 @@ bool GLCanvas3D::LayersEditing::texture_detail_layer_height_profile(GLCanvas3D &
         const SlicingParameters slicing_parameters = this->slicing_parameters_of(model_object);
         std::vector<double> profile;
         for (const PrintObject* print_object : print->objects())
-            if (print_object->model_object() == &model_object && print_object->is_step_done(posSlice)) {
+            // The print works on its own copy of the model, so match the object by id, not by pointer.
+            if (print_object->model_object()->id() == model_object.id() && print_object->is_step_done(posSlice)) {
+                m_texture_detail_found_slice = true;
                 profile = texture_mapping_detail_layer_height_profile(*print_object, slicing_parameters, quality_factor);
                 break;
             }
@@ -2934,7 +2937,9 @@ void GLCanvas3D::texture_detail_layer_height_profile(float quality_factor)
     wxGetApp().plater()->take_snapshot("Variable layer height - Texture detail");
     if (!m_layers_editing.texture_detail_layer_height_profile(*this, fff_print(), quality_factor)) {
         wxGetApp().plater()->get_notification_manager()->push_notification(
-            _u8L("Texture detail layer height needs a slice of an object with a texture mapping zone. Slice once, then try again."));
+            m_layers_editing.texture_detail_found_slice() ?
+                _u8L("Texture detail: the sliced object has no texture mapping zone on its outer walls to measure.") :
+                _u8L("Texture detail layer height needs a slice of an object with a texture mapping zone. Slice once, then try again."));
         return;
     }
     // Say what it did, so an unchanged bar isn't a mystery.
