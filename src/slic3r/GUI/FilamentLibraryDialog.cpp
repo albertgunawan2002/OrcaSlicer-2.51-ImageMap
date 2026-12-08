@@ -480,12 +480,14 @@ FilamentLibraryDialog::FilamentLibraryDialog(wxWindow *parent)
     const int gap = FromDIP(8);
 
     auto *root = new wxBoxSizer(wxVERTICAL);
-    root->Add(new wxStaticText(this, wxID_ANY,
-                               _L("Your filaments with their colour and TD. A slot whose colour matches one of these uses its "
-                                  "TD in texture zones, unless the zone sets its own. Untick In stock for spools you don't have.")),
-              0, wxEXPAND | wxALL, gap);
+    auto *intro = new wxStaticText(this, wxID_ANY,
+                                   _L("Your filaments with their colour and TD. A slot whose colour matches one of these uses its "
+                                      "TD in texture zones, unless the zone sets its own. Untick In stock for spools you don't have."));
+    intro->Wrap(FromDIP(440)); // wrapped, so the text doesn't set a wide minimum width for the window
+    root->Add(intro, 0, wxEXPAND | wxALL, gap);
 
     m_list = new wxDataViewListCtrl(this, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(460), FromDIP(260)));
+    m_list->SetMinSize(wxSize(FromDIP(300), FromDIP(110))); // the window may be shrunk below the starting size
     m_list->AppendToggleColumn(_L("In stock"), wxDATAVIEW_CELL_ACTIVATABLE, FromDIP(70));
     m_list->AppendIconTextColumn(_L("Filament"), wxDATAVIEW_CELL_INERT, FromDIP(260));
     m_list->AppendTextColumn(_L("TD (mm)"), wxDATAVIEW_CELL_INERT, FromDIP(80));
@@ -524,6 +526,7 @@ FilamentLibraryDialog::FilamentLibraryDialog(wxWindow *parent)
     wxGetApp().UpdateDlgDarkUI(this);
     rebuild_slot_buttons(); // after the dark theme, so the nozzles are drawn on the final background
     SetSizerAndFit(root);
+    SetSize(wxSize(FromDIP(520), -1)); // start compact; the window can still be resized larger
     CenterOnParent();
 }
 
