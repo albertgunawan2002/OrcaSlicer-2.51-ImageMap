@@ -2755,29 +2755,6 @@ float transmission_distance_reference(bool is_black)
     return is_black ? 0.1f : 3.f;
 }
 
-std::vector<float> texture_mapping_td_visibility(const TextureMappingZone              &zone,
-                                                 const std::vector<unsigned int>        &component_ids,
-                                                 const std::vector<std::array<float, 3>> &component_colors,
-                                                 int                                     filament_color_mode)
-{
-    if (zone.transmission_distance_calibration_mode != int(TextureMappingZone::TDCalibrationTDAwareSolve) || component_ids.empty())
-        return {};
-    // Light crosses about one outer wall (line width plus a protrusion) before it reaches what lies behind. TD is the
-    // thickness that leaves about a tenth of the light, so opacity = 1 - 10^(-path / TD).
-    constexpr float kViewPathMm = 0.45f;
-    std::vector<float> visibility(component_ids.size(), 1.f);
-    for (size_t idx = 0; idx < component_ids.size(); ++idx) {
-        float td_mm = 0.f;
-        if (!explicit_transmission_distance(zone, component_ids[idx], td_mm))
-            td_mm = transmission_distance_reference(texture_mapping_component_is_black(idx, filament_color_mode, component_colors));
-        td_mm = std::clamp(td_mm, 0.01f, 50.f);
-        visibility[idx] = 1.f - std::pow(10.f, -kViewPathMm / td_mm);
-    }
-    const float most_opaque = *std::max_element(visibility.begin(), visibility.end());
-    for (float &v : visibility)
-        v = std::clamp(most_opaque > EPSILON ? v / most_opaque : 1.f, 0.05f, 1.f);
-    return visibility;
-}
 
 TransmissionDistanceCalibrationContext transmission_distance_calibration_context(
     const TextureMappingZone &zone,
@@ -3090,6 +3067,30 @@ float component_angular_influence(unsigned int active_component_id,
     return 0.f;
 }
 
+}
+
+std::vector<float> texture_mapping_td_visibility(const TextureMappingZone              &zone,
+                                                 const std::vector<unsigned int>        &component_ids,
+                                                 const std::vector<std::array<float, 3>> &component_colors,
+                                                 int                                     filament_color_mode)
+{
+    if (zone.transmission_distance_calibration_mode != int(TextureMappingZone::TDCalibrationTDAwareSolve) || component_ids.empty())
+        return {};
+    // Light crosses about one outer wall (line width plus a protrusion) before it reaches what lies behind. TD is the
+    // thickness that leaves about a tenth of the light, so opacity = 1 - 10^(-path / TD).
+    constexpr float kViewPathMm = 0.45f;
+    std::vector<float> visibility(component_ids.size(), 1.f);
+    for (size_t idx = 0; idx < component_ids.size(); ++idx) {
+        float td_mm = 0.f;
+        if (!explicit_transmission_distance(zone, component_ids[idx], td_mm))
+            td_mm = transmission_distance_reference(texture_mapping_component_is_black(idx, filament_color_mode, component_colors));
+        td_mm = std::clamp(td_mm, 0.01f, 50.f);
+        visibility[idx] = 1.f - std::pow(10.f, -kViewPathMm / td_mm);
+    }
+    const float most_opaque = *std::max_element(visibility.begin(), visibility.end());
+    for (float &v : visibility)
+        v = std::clamp(most_opaque > EPSILON ? v / most_opaque : 1.f, 0.05f, 1.f);
+    return visibility;
 }
 
 std::vector<float> sample_weight_field_components(const TextureMappingOffsetWeightField &weight_field,
