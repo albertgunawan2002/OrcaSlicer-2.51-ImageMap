@@ -171,6 +171,15 @@ float texture_mapping_offset_surface_inset_mm(const TextureMappingOffsetContext 
                                               float                              surface_u_mm = std::numeric_limits<float>::quiet_NaN(),
                                               float                              surface_v_mm = std::numeric_limits<float>::quiet_NaN());
 
+// "TD-aware colour solve": how strongly each zone filament shows for the same commanded share, from its transmission
+// distance (zone TD, else the My Filaments TD, else a black/other reference), 1 for the most opaque. The colour solver
+// predicts mixes with these, so an opaque black that dominates a mix gets a smaller share exactly where that is needed.
+// Empty unless the zone's side calibration mode is TD-aware solve.
+std::vector<float> texture_mapping_td_visibility(const TextureMappingZone              &zone,
+                                                 const std::vector<unsigned int>        &component_ids,
+                                                 const std::vector<std::array<float, 3>> &component_colors,
+                                                 int                                     filament_color_mode);
+
 // Variable layer height from the texture detail of the last slice (see the .cpp). Empty when the object has no
 // sliced texture zone layers.
 std::vector<double> texture_mapping_detail_layer_height_profile(const PrintObject &print_object,

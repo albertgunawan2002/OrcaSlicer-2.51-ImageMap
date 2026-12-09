@@ -1576,7 +1576,8 @@ std::array<float, 3> color_solver_srgb_from_oklab(const std::array<float, 3> &ok
 
 std::string color_solver_candidate_cache_key(const std::vector<std::array<float, 3>> &component_colors,
                                              ColorSolverMixModel                       mix_model,
-                                             int                                       total_units)
+                                             int                                       total_units,
+                                             const std::vector<float>                &component_visibility)
 {
     const int default_total_units = color_solver_total_units_for_component_count(component_colors.size());
     std::ostringstream key;
@@ -1590,12 +1591,18 @@ std::string color_solver_candidate_cache_key(const std::vector<std::array<float,
             << int(std::lround(clamp01(color[1]) * 65535.f)) << ','
             << int(std::lround(clamp01(color[2]) * 65535.f));
     }
+    if (component_visibility.size() == component_colors.size()) {
+        key << "|vis";
+        for (const float v : component_visibility)
+            key << ',' << int(std::lround(clamp01(v) * 10000.f));
+    }
     return key.str();
 }
 
 ColorSolverCandidateSet build_color_solver_candidates(const std::vector<std::array<float, 3>> &component_colors,
                                                       ColorSolverMixModel                       mix_model,
-                                                      int                                       total_units)
+                                                      int                                       total_units,
+                                                      const std::vector<float>                &component_visibility)
 {
     ColorSolverCandidateSet candidates;
     if (component_colors.empty())
@@ -1610,11 +1617,20 @@ ColorSolverCandidateSet build_color_solver_candidates(const std::vector<std::arr
     candidates.rgbs.reserve(estimated_candidate_count * 3);
     candidates.perceptual_coords.reserve(estimated_candidate_count * 3);
     candidates.weights.reserve(estimated_candidate_count * component_count);
+    const bool use_visibility = component_visibility.size() == component_count &&
+        std::all_of(component_visibility.begin(), component_visibility.end(), [](float v) { return std::isfinite(v) && v > 0.f; });
+    std::vector<float> visible_shares(component_count, 0.f);
 
     std::function<void(size_t, int)> recurse = [&](size_t idx, int remaining_units) {
         if (idx + 1 == component_count) {
             units[idx] = remaining_units;
-            const std::array<float, 3> mixed = mix_color_solver_components(component_colors, units, mix_model);
+            std::array<float, 3> mixed;
+            if (use_visibility) {
+                for (size_t k = 0; k < component_count; ++k)
+                    visible_shares[k] = float(units[k]) / float(std::max(1, total_units)) * component_visibility[k];
+                mixed = mix_color_solver_components(component_colors, visible_shares, mix_model);
+            } else
+                mixed = mix_color_solver_components(component_colors, units, mix_model);
             const std::array<float, 3> perceptual = oklab_from_srgb(mixed);
             candidates.rgbs.emplace_back(mixed[0]);
             candidates.rgbs.emplace_back(mixed[1]);

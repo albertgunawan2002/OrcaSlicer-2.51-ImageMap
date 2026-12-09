@@ -174,7 +174,9 @@ struct TextureMappingZone
         TDCalibrationNone = 0,
         TDCalibrationAbsolute = 1,
         TDCalibrationNeighbor = 2,
-        TDCalibrationCalibratedNearestMeasuredSample = 3
+        TDCalibrationCalibratedNearestMeasuredSample = 3,
+        // TD enters the colour solve: mixes are predicted with each filament's opacity, no width correction after.
+        TDCalibrationTDAwareSolve = 4
     };
 
     static constexpr int   DefaultSurfacePattern = int(ImageTexture);

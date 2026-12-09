@@ -1158,7 +1158,8 @@ std::vector<TextureMappingBinaryDitherCandidate> binary_dither_candidates(
     const std::vector<std::array<float, 3>> &component_colors,
     const std::vector<float>                &component_strength_factors,
     const std::vector<float>                &component_minimum_offset_factors,
-    int                                      generic_solver_mix_model)
+    int                                      generic_solver_mix_model,
+    const std::vector<float>                &component_visibility = {})
 {
     std::vector<TextureMappingBinaryDitherCandidate> candidates;
     const size_t component_count = component_colors.size();
@@ -1187,6 +1188,9 @@ std::vector<TextureMappingBinaryDitherCandidate> binary_dither_candidates(
                     mix_weights[component_idx] = 1.f;
         }
 
+        if (component_visibility.size() == component_count)
+            for (size_t component_idx = 0; component_idx < component_count; ++component_idx)
+                mix_weights[component_idx] *= component_visibility[component_idx];
         TextureMappingBinaryDitherCandidate candidate;
         candidate.mask = mask;
         candidate.rgb = mix_color_solver_components(component_colors,
@@ -1657,7 +1661,8 @@ std::vector<float> component_weights_for_sample(const WeightedTextureSample &sam
                                                 float tone_gamma,
                                                 const std::vector<std::array<float, 3>> &component_colors,
                                                 const ColorSolverCandidateSet *generic_mix_candidates,
-                                                const ColorSolverCandidateSet *calibrated_side_candidates)
+                                                const ColorSolverCandidateSet *calibrated_side_candidates,
+                                                bool skip_optimized_primary = false)
 {
     std::vector<float> desired(component_count, 0.f);
     size_t mapped_component_count = component_count;
@@ -1701,7 +1706,7 @@ std::vector<float> component_weights_for_sample(const WeightedTextureSample &sam
                 desired = std::move(calibrated);
         } else {
             std::vector<float> optimized;
-            if (!use_fixed_color_generic_solver)
+            if (!use_fixed_color_generic_solver && !skip_optimized_primary)
                 optimized = optimized_component_weights(target,
                                                         component_count,
                                                         filament_color_mode,
@@ -2180,6 +2185,8 @@ TextureMappingOffsetWeightField build_texture_mapping_offset_weight_field(const 
         std::clamp(dithering_method,
                    int(TextureMappingZone::DitheringClosest),
                    int(TextureMappingZone::DitheringSurfaceBlueNoise));
+    const std::vector<float> td_visibility =
+        raw_values_mode ? std::vector<float>{} : texture_mapping_td_visibility(zone, component_ids, component_colors, filament_color_mode);
     std::vector<uint32_t> binary_dither_masks;
     const bool has_calibrated_side_candidates =
         calibrated_side_candidates != nullptr && !calibrated_side_candidates->empty();
@@ -2206,7 +2213,8 @@ TextureMappingOffsetWeightField build_texture_mapping_offset_weight_field(const 
                 binary_dither_candidates(component_colors,
                                          component_strength_factors,
                                          component_minimum_offset_factors,
-                                         generic_solver_mix_model);
+                                         generic_solver_mix_model,
+                                         td_visibility);
         if (!binary_candidates.empty()) {
             struct BinaryDitherCell {
                 int                  x { 0 };
@@ -2322,7 +2330,9 @@ TextureMappingOffsetWeightField build_texture_mapping_offset_weight_field(const 
     }
 
     const std::vector<std::array<float, 3>> fixed_colors = fixed_color_generic_solver_component_colors(filament_color_mode);
+    // TD-aware solve works on the real filament colours with the generic solver, never the fixed-role shortcuts.
     const bool use_fixed_color_generic_solver =
+        td_visibility.empty() &&
         !raw_values_mode &&
         !use_legacy_fixed_color_mode &&
         fixed_colors.size() == component_count;
@@ -2331,7 +2341,8 @@ TextureMappingOffsetWeightField build_texture_mapping_offset_weight_field(const 
     ColorSolverCandidateSet candidates;
     const ColorSolverCandidateSet *candidate_ptr = nullptr;
     if (!raw_values_mode && !has_calibrated_side_candidates) {
-        candidates = build_color_solver_candidates(solver_colors, color_solver_mix_model_from_index(generic_solver_mix_model));
+        candidates = build_color_solver_candidates(solver_colors, color_solver_mix_model_from_index(generic_solver_mix_model), 0,
+                                                   td_visibility);
         candidate_ptr = candidates.empty() ? nullptr : &candidates;
     }
 
@@ -2391,7 +2402,8 @@ TextureMappingOffsetWeightField build_texture_mapping_offset_weight_field(const 
                                                    tone_gamma,
                                                    component_colors,
                                                    candidate_ptr,
-                                                   calibrated_side_candidates);
+                                                   calibrated_side_candidates,
+                                                   !td_visibility.empty());
         }
         for (size_t component_idx = 0; component_idx < component_count; ++component_idx) {
             const float v = component_idx < desired.size() ? clamp01f(desired[component_idx]) : 0.f;
@@ -2743,6 +2755,30 @@ float transmission_distance_reference(bool is_black)
     return is_black ? 0.1f : 3.f;
 }
 
+std::vector<float> texture_mapping_td_visibility(const TextureMappingZone              &zone,
+                                                 const std::vector<unsigned int>        &component_ids,
+                                                 const std::vector<std::array<float, 3>> &component_colors,
+                                                 int                                     filament_color_mode)
+{
+    if (zone.transmission_distance_calibration_mode != int(TextureMappingZone::TDCalibrationTDAwareSolve) || component_ids.empty())
+        return {};
+    // Light crosses about one outer wall (line width plus a protrusion) before it reaches what lies behind. TD is the
+    // thickness that leaves about a tenth of the light, so opacity = 1 - 10^(-path / TD).
+    constexpr float kViewPathMm = 0.45f;
+    std::vector<float> visibility(component_ids.size(), 1.f);
+    for (size_t idx = 0; idx < component_ids.size(); ++idx) {
+        float td_mm = 0.f;
+        if (!explicit_transmission_distance(zone, component_ids[idx], td_mm))
+            td_mm = transmission_distance_reference(texture_mapping_component_is_black(idx, filament_color_mode, component_colors));
+        td_mm = std::clamp(td_mm, 0.01f, 50.f);
+        visibility[idx] = 1.f - std::pow(10.f, -kViewPathMm / td_mm);
+    }
+    const float most_opaque = *std::max_element(visibility.begin(), visibility.end());
+    for (float &v : visibility)
+        v = std::clamp(most_opaque > EPSILON ? v / most_opaque : 1.f, 0.05f, 1.f);
+    return visibility;
+}
+
 TransmissionDistanceCalibrationContext transmission_distance_calibration_context(
     const TextureMappingZone &zone,
     const std::vector<unsigned int> &component_ids,
@@ -2752,9 +2788,10 @@ TransmissionDistanceCalibrationContext transmission_distance_calibration_context
     TransmissionDistanceCalibrationContext context;
     context.mode = std::clamp(zone.transmission_distance_calibration_mode,
                               int(TextureMappingZone::TDCalibrationNone),
-                              int(TextureMappingZone::TDCalibrationCalibratedNearestMeasuredSample));
+                              int(TextureMappingZone::TDCalibrationTDAwareSolve));
     if (context.mode == int(TextureMappingZone::TDCalibrationNone) ||
         context.mode == int(TextureMappingZone::TDCalibrationCalibratedNearestMeasuredSample) ||
+        context.mode == int(TextureMappingZone::TDCalibrationTDAwareSolve) || // TD is used in the colour solve instead
         component_ids.empty())
         return context;
 

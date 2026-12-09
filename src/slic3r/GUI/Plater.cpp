@@ -4902,6 +4902,8 @@ private:
             return _L("None");
         case int(TextureMappingZone::TDCalibrationNeighbor):
             return _L("Neighbour TD");
+        case int(TextureMappingZone::TDCalibrationTDAwareSolve):
+            return _L("TD-aware colour solve");
         case int(TextureMappingZone::TDCalibrationCalibratedNearestMeasuredSample):
             return _L("Calibrated: nearest measured sample");
         default:
@@ -4925,6 +4927,7 @@ private:
         add_mode(int(TextureMappingZone::TDCalibrationNone));
         add_mode(int(TextureMappingZone::TDCalibrationAbsolute));
         add_mode(int(TextureMappingZone::TDCalibrationNeighbor));
+        add_mode(int(TextureMappingZone::TDCalibrationTDAwareSolve));
         if (side_surface_color_calibration_loaded())
             add_mode(int(TextureMappingZone::TDCalibrationCalibratedNearestMeasuredSample));
 

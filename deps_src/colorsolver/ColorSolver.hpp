@@ -163,12 +163,18 @@ std::array<float, 3> mix_color_solver_ordered_stack(const std::vector<std::array
 std::array<float, 3> color_solver_oklab_from_srgb(const std::array<float, 3> &rgb);
 std::array<float, 3> color_solver_srgb_from_oklab(const std::array<float, 3> &oklab);
 
+// component_visibility (optional, one value per component in 0..1): how strongly each filament shows for the same
+// commanded share, e.g. from its transmission distance. A candidate's predicted colour mixes the components by
+// share x visibility, while its stored weights stay the commanded shares, so the nearest-colour search picks the
+// shares that look right once opaque filaments are seen to dominate. Empty = every filament shows by its share.
 std::string color_solver_candidate_cache_key(const std::vector<std::array<float, 3>> &component_colors,
                                              ColorSolverMixModel                       mix_model,
-                                             int                                       total_units = 0);
+                                             int                                       total_units = 0,
+                                             const std::vector<float>                &component_visibility = {});
 ColorSolverCandidateSet build_color_solver_candidates(const std::vector<std::array<float, 3>> &component_colors,
                                                       ColorSolverMixModel                       mix_model,
-                                                      int                                       total_units = 0);
+                                                      int                                       total_units = 0,
+                                                      const std::vector<float>                &component_visibility = {});
 void build_color_solver_candidate_kd_trees(ColorSolverCandidateSet &candidates);
 const ColorSolverCandidateSet &color_solver_candidates(ColorSolverCandidateCache                &cache,
                                                        const std::vector<std::array<float, 3>> &component_colors,

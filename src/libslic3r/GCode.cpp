@@ -9409,9 +9409,10 @@ static TransmissionDistanceCalibrationContextForGCode transmission_distance_cali
     TransmissionDistanceCalibrationContextForGCode context;
     context.mode = std::clamp(zone.transmission_distance_calibration_mode,
                               int(TextureMappingZone::TDCalibrationNone),
-                              int(TextureMappingZone::TDCalibrationCalibratedNearestMeasuredSample));
+                              int(TextureMappingZone::TDCalibrationTDAwareSolve));
     if (context.mode == int(TextureMappingZone::TDCalibrationNone) ||
         context.mode == int(TextureMappingZone::TDCalibrationCalibratedNearestMeasuredSample) ||
+        context.mode == int(TextureMappingZone::TDCalibrationTDAwareSolve) ||
         component_ids.empty())
         return context;
 
@@ -9922,22 +9923,24 @@ static void build_generic_mix_candidate_kd_tree_for_gcode(GCodeGenericMixCandida
 
 static GCodeGenericMixCandidateSet build_generic_mix_candidates_for_gcode(
     const std::vector<std::array<float, 3>> &component_colors,
-    int                                      generic_solver_mix_model)
+    int                                      generic_solver_mix_model,
+    const std::vector<float>                &td_visibility = {})
 {
-    return build_color_solver_candidates(component_colors, color_solver_mix_model_from_index(generic_solver_mix_model));
+    return build_color_solver_candidates(component_colors, color_solver_mix_model_from_index(generic_solver_mix_model), 0, td_visibility);
 }
 
 static const GCodeGenericMixCandidateSet &generic_mix_candidates_for_gcode(
     std::map<std::string, GCodeGenericMixCandidateSet> &cache,
     const std::vector<std::array<float, 3>>             &component_colors,
-    int                                                  generic_solver_mix_model)
+    int                                                  generic_solver_mix_model,
+    const std::vector<float>                            &td_visibility = {})
 {
     const std::string key =
-        color_solver_candidate_cache_key(component_colors, color_solver_mix_model_from_index(generic_solver_mix_model));
+        color_solver_candidate_cache_key(component_colors, color_solver_mix_model_from_index(generic_solver_mix_model), 0, td_visibility);
     auto it = cache.find(key);
     if (it != cache.end())
         return it->second;
-    return cache.emplace(key, build_generic_mix_candidates_for_gcode(component_colors, generic_solver_mix_model)).first->second;
+    return cache.emplace(key, build_generic_mix_candidates_for_gcode(component_colors, generic_solver_mix_model, td_visibility)).first->second;
 }
 
 struct GCodeGenericMixNearestResult {
@@ -10254,7 +10257,8 @@ static std::vector<GCodeBinaryDitherCandidate> binary_dither_candidates_for_gcod
     const std::vector<std::array<float, 3>> &component_colors,
     const std::vector<float>                &component_strength_factors,
     const std::vector<float>                &component_minimum_offset_factors,
-    int                                      generic_solver_mix_model)
+    int                                      generic_solver_mix_model,
+    const std::vector<float>                &component_visibility = {})
 {
     std::vector<GCodeBinaryDitherCandidate> candidates;
     const size_t component_count = component_colors.size();
@@ -10283,6 +10287,9 @@ static std::vector<GCodeBinaryDitherCandidate> binary_dither_candidates_for_gcod
                     mix_weights[component_idx] = 1.f;
         }
 
+        if (component_visibility.size() == component_count)
+            for (size_t component_idx = 0; component_idx < component_count; ++component_idx)
+                mix_weights[component_idx] *= component_visibility[component_idx];
         GCodeBinaryDitherCandidate candidate;
         candidate.mask = mask;
         candidate.rgb = mix_color_solver_components(component_colors,
@@ -11585,7 +11592,8 @@ static VertexColorOverhangWeightField build_vertex_color_weight_field_for_gcode(
                                                                                 float                                     layer_z_mm,
                                                                                 float                                     layer_z_falloff_mm,
                                                                                 bool                                      high_resolution_texture_sampling,
-                                                                                bool                                      high_speed_image_texture_sampling)
+                                                                                bool                                      high_speed_image_texture_sampling,
+                                                                                const std::vector<float>                 &td_visibility = {})
 {
     VertexColorOverhangWeightField weight_field;
     (void) halftone_dot_size_mm;
@@ -12136,7 +12144,8 @@ static VertexColorOverhangWeightField build_vertex_color_weight_field_for_gcode(
                 binary_dither_candidates_for_gcode(component_colors,
                                                    component_strength_factors,
                                                    component_minimum_offset_factors,
-                                                   generic_solver_mix_model);
+                                                   generic_solver_mix_model,
+                                                   td_visibility);
         if (!binary_candidates.empty()) {
             struct BinaryDitherCell {
                 int                  x { 0 };
@@ -12264,6 +12273,7 @@ static VertexColorOverhangWeightField build_vertex_color_weight_field_for_gcode(
     const std::vector<std::array<float, 3>> fixed_color_solver_component_colors =
         fixed_color_generic_solver_component_colors_for_gcode(filament_color_mode);
     const bool use_fixed_color_generic_solver =
+        td_visibility.empty() &&
         !raw_values_mode &&
         !use_legacy_fixed_color_mode &&
         fixed_color_solver_component_colors.size() == component_count;
@@ -12274,7 +12284,7 @@ static VertexColorOverhangWeightField build_vertex_color_weight_field_for_gcode(
     const GCodeGenericMixCandidateSet *generic_mix_candidates = nullptr;
     if (!raw_values_mode && !has_calibrated_side_candidates) {
         std::vector<float> optimized_probe;
-        if (!use_fixed_color_generic_solver) {
+        if (!use_fixed_color_generic_solver && td_visibility.empty()) {
             const std::array<float, 3> probe_target { 0.f, 0.f, 0.f };
             optimized_probe =
                 optimized_primary_component_weights_for_target_for_gcode(probe_target,
@@ -12288,10 +12298,11 @@ static VertexColorOverhangWeightField build_vertex_color_weight_field_for_gcode(
                 generic_mix_candidates =
                     &generic_mix_candidates_for_gcode(*generic_mix_candidate_cache,
                                                       generic_solver_component_colors,
-                                                      generic_solver_mix_model);
+                                                      generic_solver_mix_model,
+                                                      td_visibility);
             else {
                 local_generic_mix_candidates =
-                    build_generic_mix_candidates_for_gcode(generic_solver_component_colors, generic_solver_mix_model);
+                    build_generic_mix_candidates_for_gcode(generic_solver_component_colors, generic_solver_mix_model, td_visibility);
                 generic_mix_candidates = &local_generic_mix_candidates;
             }
         }
@@ -12362,7 +12373,7 @@ static VertexColorOverhangWeightField build_vertex_color_weight_field_for_gcode(
                     desired = std::move(calibrated);
             } else {
                 std::vector<float> optimized;
-                if (!use_fixed_color_generic_solver)
+                if (!use_fixed_color_generic_solver && td_visibility.empty())
                     optimized = optimized_primary_component_weights_for_target_for_gcode(target,
                                                                                         component_count,
                                                                                         filament_color_mode,
@@ -13134,7 +13145,9 @@ std::optional<PreferredSeamPoint> GCode::texture_mapping_seam_hiding_hint(const 
                                                                                   float(layer->print_z),
                                                                                   layer_sample_falloff_mm,
                                                                                   high_resolution_texture_sampling,
-                                                                                  high_speed_image_texture_sampling))
+                                                                                  high_speed_image_texture_sampling,
+                                                                                  texture_mapping_td_visibility(*zone, component_ids, component_colors,
+                                                                                                                texture_filament_color_mode)))
                                .first;
             }
             if (cache_it->second.empty())

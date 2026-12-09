@@ -1161,8 +1161,9 @@ static std::string transmission_distance_calibration_mode_name(int mode)
 {
     switch (clamp_int(mode,
                       int(TextureMappingZone::TDCalibrationNone),
-                      int(TextureMappingZone::TDCalibrationCalibratedNearestMeasuredSample))) {
+                      int(TextureMappingZone::TDCalibrationTDAwareSolve))) {
     case int(TextureMappingZone::TDCalibrationNone):     return "none";
+    case int(TextureMappingZone::TDCalibrationTDAwareSolve): return "td_aware_solve";
     case int(TextureMappingZone::TDCalibrationNeighbor): return "neighbor";
     case int(TextureMappingZone::TDCalibrationCalibratedNearestMeasuredSample):
         return "calibrated_nearest_measured_sample";
@@ -1180,6 +1181,8 @@ static int transmission_distance_calibration_mode_from_name(std::string name)
         return int(TextureMappingZone::TDCalibrationNone);
     if (name == "neighbor" || name == "neighbour" || name == "neighbor_td" || name == "neighbour_td")
         return int(TextureMappingZone::TDCalibrationNeighbor);
+    if (name == "td_aware_solve" || name == "td_aware")
+        return int(TextureMappingZone::TDCalibrationTDAwareSolve);
     if (name == "calibrated_nearest_measured_sample" ||
         name == "nearest_measured_sample" ||
         name == "nearest_measured_sample_global" ||
@@ -1198,7 +1201,7 @@ static int transmission_distance_calibration_mode_from_json(const nlohmann::json
         if (mode_it->is_number_integer() || mode_it->is_number_unsigned())
             return clamp_int(mode_it->get<int>(),
                              int(TextureMappingZone::TDCalibrationNone),
-                             int(TextureMappingZone::TDCalibrationCalibratedNearestMeasuredSample));
+                             int(TextureMappingZone::TDCalibrationTDAwareSolve));
         if (mode_it->is_boolean())
             return mode_it->get<bool>() ?
                 int(TextureMappingZone::TDCalibrationAbsolute) :
