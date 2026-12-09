@@ -16185,11 +16185,12 @@ std::string GCode::_extrude_imagemap(const ExtrusionPath &path, std::string desc
             (v2_zone_id > 0 && v2_texture_mgr.is_texture_mapping_zone_id(v2_zone_id)) ? v2_texture_mgr.zone_from_id(v2_zone_id) : nullptr;
         if (v2_zone != nullptr && v2_zone->enabled && !v2_zone->deleted && v2_zone->uses_perimeter_path_modulation_v2()) {
             const Layer &v2_lower_layer = *m_layer->lower_layer;
-            // Compare with the last layer printed with the same filament. With mixed-colour sublayers the filaments
-            // take turns layer by layer, and the layer directly below is a different colour at a different offset,
-            // which would boost every layer of the cycle instead of only the real texture steps.
+            // By default compare with the last layer printed with the same filament: with mixed-colour sublayers the
+            // layer directly below is a different filament at a different offset, which would boost every layer of the
+            // cycle instead of only the real texture steps. "Boost against the layer below" turns that off on purpose,
+            // to fill every physical step between neighbouring layers.
             const Layer *v2_compare_layer = &v2_lower_layer;
-            {
+            if (!m_config.texture_mapping_protrusion_flow_boost_vs_layer_below.value) {
                 const size_t       v2_num_physical = m_config.filament_colour.values.size();
                 const int          v2_layer_index  = int(m_layer->id());
                 const unsigned int v2_component    = v2_num_physical > 0 ?

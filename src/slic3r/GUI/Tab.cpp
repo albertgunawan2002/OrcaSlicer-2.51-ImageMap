@@ -3463,6 +3463,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("texture_mapping_outer_wall_gradient_min_line_width");
         optgroup->append_single_option_line("texture_mapping_protrusion_flow_boost");
         optgroup->append_single_option_line("texture_mapping_protrusion_flow_boost_max");
+        optgroup->append_single_option_line("texture_mapping_protrusion_flow_boost_vs_layer_below");
 
         optgroup = page->new_optgroup(L("Filament for Features"), L"param_filament_for_features");
         optgroup->append_single_option_line("outer_wall_filament_id", "multimaterial_settings_filament_for_features#outer-walls");

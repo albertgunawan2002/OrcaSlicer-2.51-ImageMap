@@ -6232,6 +6232,16 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(20.0));
 
+    def = this->add("texture_mapping_protrusion_flow_boost_vs_layer_below", coBool);
+    def->label = L("Boost against the layer below");
+    def->category = L("Multimaterial");
+    def->tooltip = L("Off: a texture layer is compared with the last layer of the same filament, so only spots where the colour "
+                     "changes quickly over height get extra flow (subtle). On: it is compared with the layer directly below, "
+                     "usually a different filament, so every real step between layers is filled (much stronger, more "
+                     "plastic). Applies to the perimeter path texture mode.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("texture_mapping_outer_wall_gradient_max_line_width", coFloat);
     def->label = L("Maximum outer wall line width");
     def->category = L("Multimaterial");

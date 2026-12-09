@@ -1593,6 +1593,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     // ImageMap: per object/part, so one object can use a different boost.
     ((ConfigOptionFloat, texture_mapping_protrusion_flow_boost))
     ((ConfigOptionFloat, texture_mapping_protrusion_flow_boost_max))
+    ((ConfigOptionBool, texture_mapping_protrusion_flow_boost_vs_layer_below))
     ((ConfigOptionInt, inner_wall_filament_id))
     ((ConfigOptionFloatOrPercent, inner_wall_line_width))
     ((ConfigOptionFloatsNullable, inner_wall_speed))

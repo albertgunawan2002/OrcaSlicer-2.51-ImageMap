@@ -2396,6 +2396,7 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "outer_wall_flow_ratio"
             || opt_key == "texture_mapping_protrusion_flow_boost"
             || opt_key == "texture_mapping_protrusion_flow_boost_max"
+            || opt_key == "texture_mapping_protrusion_flow_boost_vs_layer_below"
             || opt_key == "inner_wall_flow_ratio"
             || opt_key == "overhang_flow_ratio"
             || opt_key == "sparse_infill_flow_ratio"
