@@ -12817,6 +12817,7 @@ static std::optional<PreferredSeamPoint> v2_seam_hiding_hint_for_gcode(const Lay
     if ((upper_trees == nullptr || upper_trees->walls.get_lines().empty()) &&
         (lower_trees == nullptr || lower_trees->walls.get_lines().empty()))
         return std::nullopt;
+    const LayerWallTrees &current_trees = layer_wall_trees_for_gcode(layer, 0);
 
     struct Candidate { Point point; float cover_mm; double length_mm; };
     std::vector<Candidate> candidates;
@@ -12842,6 +12843,9 @@ static std::optional<PreferredSeamPoint> v2_seam_hiding_hint_for_gcode(const Lay
                                                                double(p.x() - object_center.x()), double(p.y() - object_center.y()), ox, oy);
                 float cover = std::numeric_limits<float>::max();
                 bool  valid = false;
+                // How far this wall is tucked in from the real (unmodulated) model surface by the texture.
+                const double inset_here_mm =
+                    current_trees.outline.get_lines().empty() ? 0. : unscale<double>(current_trees.outline.distance_from_lines<false>(p));
                 for (const LayerWallTrees *trees : { upper_trees, lower_trees }) {
                     if (trees == nullptr || trees->walls.get_lines().empty())
                         continue;
@@ -12852,8 +12856,17 @@ static std::optional<PreferredSeamPoint> v2_seam_hiding_hint_for_gcode(const Lay
                         valid = true;
                         continue;
                     }
-                    const double outward_mm = ((closest.x() - double(p.x())) * ox + (closest.y() - double(p.y())) * oy) * SCALING_FACTOR;
-                    cover = std::min(cover, float(outward_mm));
+                    double cover_mm = 0.;
+                    if (!current_trees.outline.get_lines().empty() && !trees->outline.get_lines().empty()) {
+                        // Only the texture relief counts: compare how far each wall is tucked in from its own layer's
+                        // model surface. The plain wall-to-wall distance also measures the shape (a nose, a chin, a
+                        // groove), which put seams down the middle of faces whatever the seam position setting said.
+                        const Point  q(coord_t(std::llround(closest.x())), coord_t(std::llround(closest.y())));
+                        const double inset_neighbour_mm = unscale<double>(trees->outline.distance_from_lines<false>(q));
+                        cover_mm = inset_here_mm - inset_neighbour_mm;
+                    } else
+                        cover_mm = ((closest.x() - double(p.x())) * ox + (closest.y() - double(p.y())) * oy) * SCALING_FACTOR;
+                    cover = std::min(cover, float(cover_mm));
                     valid = true;
                 }
                 if (!valid)
