@@ -1715,6 +1715,26 @@ void SeamPlacer::calculate_candidates_visibility(const PrintObject *po,
                     });
 }
 
+// The model's own outline of a layer. ImageMap's perimeter path texture moves a region's walls in and out per layer
+// (unmodulated_raw_slices keeps the shape before that); measured against the moved walls, every layer that sticks
+// out looks like an overhang, so the seam would always flee to the untextured or flattest part of a model (the front
+// of a face), whatever the seam position setting says.
+static ExPolygons seam_model_outline(const Layer &layer, bool &textured)
+{
+  textured = false;
+  ExPolygons raw;
+  for (const LayerRegion *region : layer.regions()) {
+    if (region == nullptr)
+      continue;
+    if (!region->unmodulated_raw_slices.empty()) {
+      textured = true;
+      append(raw, region->unmodulated_raw_slices);
+    } else
+      append(raw, to_expolygons(region->slices.surfaces));
+  }
+  return textured ? union_ex(raw) : layer.lslices;
+}
+
 void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) {
   using namespace SeamPlacerImpl;
   using PerimeterDistancer = AABBTreeLines::LinesDistancer<Linef>;
@@ -1724,7 +1744,9 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
                     [po, &layers](tbb::blocked_range<size_t> r) {
                       std::unique_ptr<PerimeterDistancer> prev_layer_distancer;
                       if (r.begin() > 0) { // previous layer exists
-                        prev_layer_distancer = std::make_unique<PerimeterDistancer>(to_unscaled_linesf(po->layers()[r.begin() - 1]->lslices));
+                        bool prev_textured = false;
+                        prev_layer_distancer = std::make_unique<PerimeterDistancer>(
+                            to_unscaled_linesf(seam_model_outline(*po->layers()[r.begin() - 1], prev_textured)));
                       }
 
                       for (size_t layer_idx = r.begin(); layer_idx < r.end(); ++layer_idx) {
@@ -1737,12 +1759,24 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
                         bool should_compute_layer_embedding = regions_with_perimeter > 1;
                         std::unique_ptr<PerimeterDistancer> current_layer_distancer        = std::make_unique<PerimeterDistancer>(
                             to_unscaled_linesf(po->layers()[layer_idx]->lslices));
+                        bool current_textured = false;
+                        std::unique_ptr<PerimeterDistancer> current_model_distancer = std::make_unique<PerimeterDistancer>(
+                            to_unscaled_linesf(seam_model_outline(*po->layers()[layer_idx], current_textured)));
 
                         auto& layer_seams = layers[layer_idx];
                         for (SeamCandidate &perimeter_point : layer_seams.points) {
                           Vec2f point = Vec2f { perimeter_point.position.head<2>() };
                           if (prev_layer_distancer.get() != nullptr) {
-                            const auto _dist = prev_layer_distancer->distance_from_lines<true>(point.cast<double>());
+                            // On a textured layer, judge the overhang where this wall's point sits on the model's own
+                            // surface, so the texture's in-and-out steps don't count as overhangs.
+                            Vec2d probe = point.cast<double>();
+                            if (current_textured && !current_model_distancer->get_lines().empty()) {
+                              const auto [surface_dist, surface_idx, surface_point] =
+                                  current_model_distancer->distance_from_lines_extra<false>(probe);
+                              if (surface_idx != size_t(-1) && std::isfinite(surface_dist))
+                                probe = surface_point;
+                            }
+                            const auto _dist = prev_layer_distancer->distance_from_lines<true>(probe);
                             perimeter_point.overhang = _dist
                                                        + 0.65f * perimeter_point.perimeter.flow_width
                                                        - tan(SeamPlacer::overhang_angle_threshold)
@@ -1758,7 +1792,7 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
                           }
                         }
 
-                        prev_layer_distancer.swap(current_layer_distancer);
+                        prev_layer_distancer.swap(current_model_distancer);
                       }
                     }
   );
