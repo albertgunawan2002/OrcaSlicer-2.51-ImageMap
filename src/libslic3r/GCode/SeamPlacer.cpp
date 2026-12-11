@@ -1726,7 +1726,8 @@ static ExPolygons seam_model_outline(const Layer &layer, bool &textured)
   for (const LayerRegion *region : layer.regions()) {
     if (region == nullptr)
       continue;
-    if (!region->unmodulated_raw_slices.empty()) {
+    // unmodulated_raw_slices is filled for every region; only a region the texture actually moved differs from lslices.
+    if (region->perimeter_path_modulation_v2_applied && !region->unmodulated_raw_slices.empty()) {
       textured = true;
       append(raw, region->unmodulated_raw_slices);
     } else
